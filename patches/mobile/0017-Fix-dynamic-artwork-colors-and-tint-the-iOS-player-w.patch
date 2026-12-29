@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 16:00:29 +1100
+Subject: [PATCH 17/17] Fix dynamic artwork colors and tint the iOS player with
+ the accent
+
+---
+ ios/Monochrome/Design/Accent.swift            | 121 +++++++++++++-----
+ ios/Monochrome/UI/Player/Backdrop.swift       |   6 +
+ ios/Monochrome/UI/Player/FullPlayer.swift     |  16 ++-
+ ios/Monochrome/UI/Player/MiniPlayer.swift     |  12 +-
+ ios/Monochrome/UI/Player/SeekBar.swift        |   5 +-
+ ios/Monochrome/UI/RootView.swift              |   7 +-
+ .../UI/Screens/AppearanceScreen.swift         |   3 +-
+ ios/Monochrome/UI/Screens/DetailScreens.swift |   9 +-
+ ios/Monochrome/UI/Screens/ThemeStudio.swift   |   3 +-
+ 9 files changed, 133 insertions(+), 49 deletions(-)
+
+diff --git a/ios/Monochrome/Design/Accent.swift b/ios/Monochrome/Design/Accent.swift
+index d6ab627..390f72c 100644
+--- a/ios/Monochrome/Design/Accent.swift
++++ b/ios/Monochrome/Design/Accent.swift
+@@ -13,51 +13,104 @@ enum AccentExtractor {
+         guard let url, Appearance.shared.artColors else { return Mono.defaultAccent }
+         if let hit = cache[url] { return hit }
+         guard let img = await ImagePipeline.shared.image(url, pixels: 64) else { return Mono.defaultAccent }
+-        let color = await Task.detached { extract(img) }.value
++        let color = await Task.detached(priority: .utility) { extract(img) }.value
++        guard let color else { return Mono.defaultAccent }
++        guard Appearance.shared.artColors else { return Mono.defaultAccent }
+         cache[url] = color
+         return color
+     }
+ 
+-    nonisolated static func extract(_ image: UIImage) -> Color {
++    nonisolated static func extract(_ image: UIImage) -> Color? {
++        guard let cg = image.cgImage else { return nil }
+         let side = 24
+         var px = [UInt8](repeating: 0, count: side * side * 4)
+-        guard let cg = image.cgImage,
+-              let ctx = CGContext(data: &px, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+-        else { return Mono.defaultAccent }
+-        ctx.interpolationQuality = .medium
+-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+-
+-        struct Bin { var weight: CGFloat = 0; var r: CGFloat = 0; var g: CGFloat = 0; var b: CGFloat = 0; var count = 0 }
++        let drawn = px.withUnsafeMutableBytes { raw -> Bool in
++            guard let ctx = CGContext(
++                data: raw.baseAddress,
++                width: side,
++                height: side,
++                bitsPerComponent: 8,
++                bytesPerRow: side * 4,
++                space: CGColorSpaceCreateDeviceRGB(),
++                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
++            ) else { return false }
++            ctx.interpolationQuality = .medium
++            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
++            return true
++        }
++        guard drawn else { return nil }
++
++        struct Bin {
++            var weight = 0.0
++            var r = 0.0
++            var g = 0.0
++            var b = 0.0
++        }
+         var bins = [Bin](repeating: Bin(), count: 12)
+-        var all = Bin()
++        var avgR = 0.0, avgG = 0.0, avgB = 0.0, avgCount = 0.0
+         for i in stride(from: 0, to: px.count, by: 4) {
+-            let r = CGFloat(px[i]) / 255, g = CGFloat(px[i + 1]) / 255, b = CGFloat(px[i + 2]) / 255
+-            var h: CGFloat = 0, s: CGFloat = 0, l: CGFloat = 0, a: CGFloat = 0
+-            UIColor(red: r, green: g, blue: b, alpha: 1).hslComponents(&h, &s, &l, &a)
+-            all.r += r; all.g += g; all.b += b; all.count += 1
+-            guard l > 0.12, l < 0.9 else { continue }
+-            let w = s * s * (1 - abs(l - 0.55))
+-            let k = min(11, Int(h * 12))
+-            bins[k].weight += w
+-            bins[k].r += r * w; bins[k].g += g * w; bins[k].b += b * w
+-            bins[k].count += 1
++            guard Double(px[i + 3]) / 255 > 0.4 else { continue }
++            let r = Double(px[i]) / 255
++            let g = Double(px[i + 1]) / 255
++            let b = Double(px[i + 2]) / 255
++            avgR += r
++            avgG += g
++            avgB += b
++            avgCount += 1
++
++            let maxC = max(max(r, g), b), minC = min(min(r, g), b)
++            let l = (maxC + minC) / 2
++            guard l > 0.1, l < 0.92 else { continue }
++            let d = maxC - minC
++            guard d > 0.03 else { continue }
++            let s = l > 0.5 ? d / (2 - maxC - minC) : d / (maxC + minC)
++            guard s > 0.08 else { continue }
++            let h: Double
++            if maxC == r {
++                h = ((g - b) / d + (g < b ? 6 : 0)) / 6
++            } else if maxC == g {
++                h = ((b - r) / d + 2) / 6
++            } else {
++                h = ((r - g) / d + 4) / 6
++            }
++            // Weight saturated mid-tone pixels, so one vivid part of the cover wins over large dark/neutral areas.
++            let weight = s * s * s * (1 - abs(l - 0.55))
++            let k = min(11, max(0, Int(h * 12)))
++            bins[k].weight += weight
++            bins[k].r += r * weight
++            bins[k].g += g * weight
++            bins[k].b += b * weight
+         }
+-        let base: UIColor
+-        if let best = bins.max(by: { $0.weight < $1.weight }), best.weight > 0.6 {
+-            base = UIColor(red: best.r / best.weight, green: best.g / best.weight, blue: best.b / best.weight, alpha: 1)
+-        } else {
+-            let n = CGFloat(max(all.count, 1))
+-            base = UIColor(red: all.r / n, green: all.g / n, blue: all.b / n, alpha: 1)
++
++        let best = bins.max { $0.weight < $1.weight }
++        if let best, best.weight > 0.05 {
++            return tune(r: best.r / best.weight, g: best.g / best.weight, b: best.b / best.weight)
+         }
+-        return tune(base)
++        guard avgCount > 0 else { return nil }
++        return tune(r: avgR / avgCount, g: avgG / avgCount, b: avgB / avgCount)
+     }
+ 
+-    nonisolated static func tune(_ c: UIColor) -> Color {
+-        var h: CGFloat = 0, s: CGFloat = 0, l: CGFloat = 0, a: CGFloat = 0
+-        c.hslComponents(&h, &s, &l, &a)
+-        s = min(max(s, 0), 0.75)
+-        l = s < 0.08 ? 0.72 : min(max(l, 0.52), 0.72)
+-        return Color(UIColor(hue: h, saturation: s, lightness: l, alpha: 1))
++    nonisolated static func tune(r: Double, g: Double, b: Double) -> Color {
++        let maxC = max(max(r, g), b), minC = min(min(r, g), b)
++        let baseL = (maxC + minC) / 2
++        let d = maxC - minC
++        var s = d == 0 ? 0.0 : (baseL > 0.5 ? d / (2 - maxC - minC) : d / (maxC + minC))
++        var h = 0.0
++        if d > 0 {
++            if maxC == r {
++                h = ((g - b) / d + (g < b ? 6 : 0)) / 6
++            } else if maxC == g {
++                h = ((b - r) / d + 2) / 6
++            } else {
++                h = ((r - g) / d + 4) / 6
++            }
++        }
++        if s >= 0.06 {
++            s = min(0.78, max(s * 1.15, 0.3))
++        } else {
++            s = 0
++        }
++        let l = s == 0 ? 0.72 : min(max(baseL, 0.52), 0.72)
++        return Color(UIColor(hue: CGFloat(h), saturation: CGFloat(s), lightness: CGFloat(l), alpha: 1))
+     }
+ }
+diff --git a/ios/Monochrome/UI/Player/Backdrop.swift b/ios/Monochrome/UI/Player/Backdrop.swift
+index 6321b08..f7e1177 100644
+--- a/ios/Monochrome/UI/Player/Backdrop.swift
++++ b/ios/Monochrome/UI/Player/Backdrop.swift
+@@ -20,6 +20,12 @@ struct AnimatedBackdrop: View {
+                     .opacity(cover == nil ? 0 : 1)
+                     .animation(.easeInOut(duration: 1.1), value: cover == nil)
+             }
++            LinearGradient(
++                colors: [accent.opacity(0.42), accent.opacity(0.12), .clear],
++                startPoint: .top,
++                endPoint: .center
++            )
++            .allowsHitTesting(false)
+             LinearGradient(stops: [
+                 .init(color: .black.opacity(0.3), location: 0),
+                 .init(color: .black.opacity(0.4), location: 0.5),
+diff --git a/ios/Monochrome/UI/Player/FullPlayer.swift b/ios/Monochrome/UI/Player/FullPlayer.swift
+index b1305a1..30a1a84 100644
+--- a/ios/Monochrome/UI/Player/FullPlayer.swift
++++ b/ios/Monochrome/UI/Player/FullPlayer.swift
+@@ -405,6 +405,7 @@ struct MarqueeText: View {
+ struct LikeButton: View {
+     let track: Track
+     @Environment(LibraryStore.self) private var library
++    @Environment(\.accent) private var accent
+ 
+     var body: some View {
+         let liked = library.isLiked(track.id)
+@@ -414,7 +415,7 @@ struct LikeButton: View {
+         } label: {
+             Image(systemName: liked ? "heart.fill" : "heart")
+                 .font(.system(size: 24, weight: .medium))
+-                .foregroundStyle(liked ? .white : .white.opacity(0.7))
++                .foregroundStyle(liked ? accent : .white.opacity(0.7))
+                 .scaleEffect(liked ? 1 : 0.9)
+                 .animation(.spring(ratio: 0.35, stiffness: 600), value: liked)
+                 .frame(width: 48, height: 48)
+@@ -428,15 +429,16 @@ struct ToggleIcon: View {
+     let icon: String
+     let active: Bool
+     let action: () -> Void
++    @Environment(\.accent) private var accent
+ 
+     var body: some View {
+         Button(action: action) {
+             ZStack(alignment: .bottom) {
+                 Image(systemName: icon)
+                     .font(.system(size: 21, weight: .medium))
+-                    .foregroundStyle(active ? .white : .white.opacity(0.55))
++                    .foregroundStyle(active ? accent : .white.opacity(0.55))
+                     .frame(width: 48, height: 48)
+-                Circle().fill(.white).frame(width: 4, height: 4).padding(.bottom, 2).opacity(active ? 1 : 0)
++                Circle().fill(accent).frame(width: 4, height: 4).padding(.bottom, 2).opacity(active ? 1 : 0)
+             }
+         }
+         .buttonStyle(PressStyle(scale: 0.88))
+@@ -487,17 +489,19 @@ private struct Controls: View {
+ private struct PlayButton: View {
+     @Environment(PlayerEngine.self) private var player
+     @Environment(DeviceConnect.self) private var devices
++    @Environment(\.accent) private var accent
+ 
+     var body: some View {
+         let playing = devices.remote?.playing ?? player.playWhenReady
++        let ink = accent.contrasting
+         Button { player.toggle() } label: {
+             ZStack {
+-                Circle().fill(.white)
+-                Spinner(color: .black.opacity(0.25), lineWidth: 3)
++                Circle().fill(accent)
++                Spinner(color: ink.opacity(0.25), lineWidth: 3)
+                     .frame(width: 70, height: 70)
+                     .opacity(player.buffering && player.playWhenReady ? 1 : 0)
+                     .animation(.easeInOut(duration: 0.25), value: player.buffering && player.playWhenReady)
+-                PlayPauseIcon(playing: playing, color: .black, size: 38)
++                PlayPauseIcon(playing: playing, color: ink, size: 38)
+             }
+             .frame(width: 76, height: 76)
+         }
+diff --git a/ios/Monochrome/UI/Player/MiniPlayer.swift b/ios/Monochrome/UI/Player/MiniPlayer.swift
+index 774760a..c94b88c 100644
+--- a/ios/Monochrome/UI/Player/MiniPlayer.swift
++++ b/ios/Monochrome/UI/Player/MiniPlayer.swift
+@@ -71,7 +71,14 @@ struct MiniPlayer: View {
+                     .padding(.horizontal, 10)
+             }
+             .frame(height: minimal ? 46 : 60)
+-            .background(accent.darken(0.78), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
++            .background(
++                LinearGradient(
++                    colors: [accent.darken(0.66), accent.darken(0.82)],
++                    startPoint: .topLeading,
++                    endPoint: .bottomTrailing
++                ),
++                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
++            )
+             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+             .themeGlow(accent, radius: 14)
+             .contentShape(Rectangle())
+@@ -100,6 +107,7 @@ struct MiniPlayer: View {
+ private struct MiniProgress: View {
+     @Environment(PlayerEngine.self) private var player
+     @Environment(DeviceConnect.self) private var devices
++    @Environment(\.accent) private var accent
+ 
+     var body: some View {
+         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+@@ -107,7 +115,7 @@ private struct MiniProgress: View {
+             GeometryReader { g in
+                 ZStack(alignment: .leading) {
+                     Rectangle().fill(.white.opacity(0.15))
+-                    Rectangle().fill(.white).frame(width: g.size.width * f)
++                    Rectangle().fill(accent).frame(width: g.size.width * f)
+                 }
+             }
+             .frame(height: 2)
+diff --git a/ios/Monochrome/UI/Player/SeekBar.swift b/ios/Monochrome/UI/Player/SeekBar.swift
+index b0a79c1..d88e070 100644
+--- a/ios/Monochrome/UI/Player/SeekBar.swift
++++ b/ios/Monochrome/UI/Player/SeekBar.swift
+@@ -2,6 +2,7 @@ import SwiftUI
+ 
+ struct SeekBar: View {
+     @Environment(PlayerEngine.self) private var player
++    @Environment(\.accent) private var accent
+     @State private var dragFraction: Double?
+ 
+     var body: some View {
+@@ -39,8 +40,8 @@ struct SeekBar: View {
+             ZStack(alignment: .leading) {
+                 Capsule().fill(.white.opacity(0.18)).frame(height: h)
+                 Capsule().fill(.white.opacity(0.28)).frame(width: w * buffered, height: h)
+-                Capsule().fill(.white).frame(width: max(h, w * fraction), height: h)
+-                Circle().fill(.white).frame(width: thumb, height: thumb)
++                Capsule().fill(accent).frame(width: max(h, w * fraction), height: h)
++                Circle().fill(accent).frame(width: thumb, height: thumb)
+                     .themedShadow(color: .black.opacity(0.25), radius: 3)
+                     .offset(x: w * fraction - thumb / 2)
+             }
+diff --git a/ios/Monochrome/UI/RootView.swift b/ios/Monochrome/UI/RootView.swift
+index 410f2be..e5a74bd 100644
+--- a/ios/Monochrome/UI/RootView.swift
++++ b/ios/Monochrome/UI/RootView.swift
+@@ -6,6 +6,11 @@ struct RootView: View {
+     @Environment(PlayerEngine.self) private var player
+     @Environment(DeviceConnect.self) private var devices
+     private var shown: Bool { player.active || devices.remote != nil }
++    private var accentCover: String? { (devices.remoteTrack ?? player.currentTrack)?.cover }
++    private var accentTaskKey: String {
++        let appearance = Appearance.shared
++        return "\(accentCover ?? "")|\(appearance.dynamicColors)|\(appearance.theme)|\(appearance.colors.accent.hexString)"
++    }
+ 
+     var body: some View {
+         @Bindable var router = router
+@@ -27,7 +32,7 @@ struct RootView: View {
+         .sheet(item: $router.partyInvite) { JoinPartySheet(id: $0.id) }
+         .exportHost()
+         .onChange(of: shown) { _, active in if !active { router.playerExpanded = false } }
+-        .task(id: (devices.remoteTrack ?? player.currentTrack)?.cover) { await model.updateAccent(for: (devices.remoteTrack ?? player.currentTrack)?.cover) }
++        .task(id: accentTaskKey) { await model.updateAccent(for: accentCover) }
+ 
+     }
+ 
+diff --git a/ios/Monochrome/UI/Screens/AppearanceScreen.swift b/ios/Monochrome/UI/Screens/AppearanceScreen.swift
+index eafcd09..6a376f6 100644
+--- a/ios/Monochrome/UI/Screens/AppearanceScreen.swift
++++ b/ios/Monochrome/UI/Screens/AppearanceScreen.swift
+@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
+ struct AppearanceScreen: View {
+     @Environment(AppModel.self) private var model
+     @Environment(PlayerEngine.self) private var player
++    @Environment(DeviceConnect.self) private var devices
+     @Environment(\.dismiss) private var dismiss
+     @Environment(Router.self) private var router
+     @State private var pickingFont = false
+@@ -192,7 +193,7 @@ struct AppearanceScreen: View {
+     }
+ 
+     private func refreshAccent() {
+-        let art = player.currentTrack?.cover
++        let art = (devices.remoteTrack ?? player.currentTrack)?.cover
+         Task { await model.updateAccent(for: art) }
+     }
+ 
+diff --git a/ios/Monochrome/UI/Screens/DetailScreens.swift b/ios/Monochrome/UI/Screens/DetailScreens.swift
+index bae881b..97bc4c9 100644
+--- a/ios/Monochrome/UI/Screens/DetailScreens.swift
++++ b/ios/Monochrome/UI/Screens/DetailScreens.swift
+@@ -12,10 +12,15 @@ struct ExtractedAccent: ViewModifier {
+     @Binding var accent: Color
+ 
+     func body(content: Content) -> some View {
++        let appearance = Appearance.shared
++        let key = "\(url ?? "")|\(appearance.dynamicColors)|\(appearance.theme)|\(appearance.colors.accent.hexString)"
+         content
+             .environment(\.accent, accent)
+-            .task(id: url) {
+-                if let hit = AccentExtractor.cached(url) { accent = hit; return }
++            .task(id: key) {
++                if let hit = AccentExtractor.cached(url) {
++                    withAnimation(.easeOut(duration: 0.4)) { accent = hit }
++                    return
++                }
+                 let c = await AccentExtractor.accent(for: url)
+                 withAnimation(.easeOut(duration: 0.4)) { accent = c }
+             }
+diff --git a/ios/Monochrome/UI/Screens/ThemeStudio.swift b/ios/Monochrome/UI/Screens/ThemeStudio.swift
+index 21374d0..2cf0251 100644
+--- a/ios/Monochrome/UI/Screens/ThemeStudio.swift
++++ b/ios/Monochrome/UI/Screens/ThemeStudio.swift
+@@ -109,6 +109,7 @@ final class CommunityThemesModel {
+ struct ThemeStudioScreen: View {
+     @Environment(AppModel.self) private var model
+     @Environment(PlayerEngine.self) private var player
++    @Environment(DeviceConnect.self) private var devices
+     @Environment(Router.self) private var router
+     @Environment(AccountStore.self) private var account
+     @State private var community: CommunityThemesModel?
+@@ -230,7 +231,7 @@ struct ThemeStudioScreen: View {
+     }
+ 
+     private func refreshAccent() {
+-        let art = player.currentTrack?.cover
++        let art = (devices.remoteTrack ?? player.currentTrack)?.cover
+         Task { await model.updateAccent(for: art) }
+     }
+ 
+-- 
+2.42.0.windows.2
+

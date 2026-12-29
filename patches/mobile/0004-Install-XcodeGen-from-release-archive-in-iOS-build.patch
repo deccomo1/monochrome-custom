@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 15:30:41 +1100
-Subject: [PATCH 04/16] Install XcodeGen from release archive in iOS build
+Subject: [PATCH 04/17] Install XcodeGen from release archive in iOS build
 
 ---
  .github/workflows/build-ios-ipa.yml | 6 +++++-

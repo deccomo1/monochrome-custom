@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 15:06:24 +1100
-Subject: [PATCH 01/16] Add desktop local files sync and albums
+Subject: [PATCH 01/17] Add desktop local files sync and albums
 
 ---
  .github/workflows/build-ios-ipa.yml           |  55 +++

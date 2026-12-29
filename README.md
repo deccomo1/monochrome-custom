@@ -38,6 +38,10 @@ Everything here is plain **PowerShell + Git + GitHub**. No OpenCode-specific too
   - Resolves relative `/a/...` stream URLs (Cesium source) against the API root.
   - Automatic download failures exclude the failed source via `failed=<grant rid>` and retry another source (up to 5 attempts, partial file discarded); if no alternative exists it retries the original source with a fresh grant.
   - Downloads tab lists failed tracks with their error message (`No stream available (404)`, etc. — tracks the streaming API reports as `NOT_AVAILABLE` have no source and can't be downloaded until the service adds them).
+- **Dynamic artwork colors** (`Design/Accent.swift`, `UI/RootView.swift`, `UI/Player/*`, `UI/Screens/AppearanceScreen.swift`):
+  - The artwork accent extractor now reads pixels through a safely pinned RGBA buffer and selects the most vibrant mid-tone hue (with a neutral fallback), instead of averaging toward gray.
+  - The Dynamic colors toggle updates the global player accent and detail page accents immediately (task keys include the toggle/theme/accent state), including when casting remotely or changing themes.
+  - The full player, mini player, seek bar, like button and active toggles now tint with the artwork accent; turning Dynamic colors off swaps back to the theme/picked accent.
 - **Offline scrobbling** (`core/src/scrobble/mod.rs`, `ios/Monochrome/Playback/ScrobbleHook.swift`):
   - Plays that cross the scrobble threshold while offline are written to `Application Support/core/scrobble-queue.json` with the original play timestamp.
   - The queue retries in the background and flushes immediately when the app launches, returns to the foreground, or comes back online (`NWPathMonitor` in `ScrobbleHook`); `ScrobblingScreen` shows **Waiting to send** with a Retry button while items are pending.
@@ -170,12 +174,12 @@ cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeMOBILE
 git status
 git checkout desktop-local-sync
 git fetch origin                # origin = monochrome-music/mobile (may need: git fetch --unshallow origin)
-git rebase origin/main          # replays custom commits c3142bc..de8fa36 onto new upstream main
+git rebase origin/main          # replays custom commits c3142bc..5f419b0 onto new upstream main
 # resolve conflicts (see key files below)
 git push https://github.com/deccomo1/mobile.git HEAD:desktop-local-sync
 pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\build-ios.ps1
 ```
-Key mobile custom files: `core/src/streams.rs` (relative URLs, `mark_download_failed`, `has_failed_source`, `reset_failed_source`), `core/src/downloads.rs` (download failover/retry logic), `core/src/scrobble/mod.rs` (persistent offline scrobble queue/retry), `ios/Monochrome/Playback/ScrobbleHook.swift` (network/foreground flush), `Screens/ScrobblingScreen.swift`, `ios/Monochrome/Data/DesktopLibraryStore.swift`, `DesktopLibraryScreen.swift`, `CoreData.swift` (offline copy wiring / desktop stream guards), `Data/DownloadStore.swift`, `UI/Components/Downloads.swift`, `Sheets.swift`, `TrackMenuExtras.swift`, `TrackSelection.swift`, `Screens/DetailScreens.swift`, `HomeScreen.swift`, `PlaylistTools.swift`, `QueueActions.swift`, `Screens/LibraryScreen.swift`, `ios/project.yml` + `Info.plist` (ATS/local network, version/build), `.github/workflows/build-ios-ipa.yml`.
+Key mobile custom files: `core/src/streams.rs` (relative URLs, `mark_download_failed`, `has_failed_source`, `reset_failed_source`), `core/src/downloads.rs` (download failover/retry logic), `core/src/scrobble/mod.rs` (persistent offline scrobble queue/retry), `ios/Monochrome/Playback/ScrobbleHook.swift` (network/foreground flush), `Screens/ScrobblingScreen.swift`, `Design/Accent.swift` (artwork color extraction), `UI/RootView.swift` + `UI/Player/*` + `UI/Screens/DetailScreens.swift` (dynamic accent updates/tinting), `Screens/AppearanceScreen.swift`, `ios/Monochrome/Data/DesktopLibraryStore.swift`, `DesktopLibraryScreen.swift`, `CoreData.swift` (offline copy wiring / desktop stream guards), `Data/DownloadStore.swift`, `UI/Components/Downloads.swift`, `Sheets.swift`, `TrackMenuExtras.swift`, `TrackSelection.swift`, `Screens/DetailScreens.swift`, `HomeScreen.swift`, `PlaylistTools.swift`, `QueueActions.swift`, `Screens/LibraryScreen.swift`, `ios/project.yml` + `Info.plist` (ATS/local network, version/build), `.github/workflows/build-ios-ipa.yml`.
 If you don't want to rebase, an alternative is to build the custom IPA from the last good branch and simply test whether the official update's server/API still works with it; but you'll miss upstream bug fixes/features.
 If the local mobile clone is shallow and history is missing: `git fetch --unshallow origin` (or clone `deccomo1/mobile` fresh).
 
@@ -187,8 +191,9 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 5. Desktop **Download for offline** a track, then track menu → **Audio Source → Downloaded** plays the local copy while online (switching back to Automatic/Source 1–3 returns to streaming).
 6. If downloads fail on some tracks, check Downloads tab error text (`No stream available (404)` means the streaming service has no source, not a build bug).
 7. Offline scrobbling: with Last.fm connected and enabled, play a downloaded track in airplane mode past the scrobble threshold, confirm **Settings → Scrobbling** shows **Waiting to send**, then reconnect (or foreground the app) and confirm the queue clears and Last.fm shows the track at the original play time.
-8. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
-9. Regenerate patches (§7) and update `STATE.md`.
+8. Dynamic colors: play a colorful cover, open **Settings → Appearance** and toggle **Dynamic colors** off/on; the full player backdrop wash, play button, seek bar, liked heart/active toggles, mini player, track rows and album page tint should switch between the artwork color and the theme/picked accent.
+9. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
+10. Regenerate patches (§7) and update `STATE.md`.
 
 ---
 

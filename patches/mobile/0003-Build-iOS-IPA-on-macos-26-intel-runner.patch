@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 15:21:03 +1100
-Subject: [PATCH 03/16] Build iOS IPA on macos-26-intel runner
+Subject: [PATCH 03/17] Build iOS IPA on macos-26-intel runner
 
 ---
  .github/workflows/build-ios-ipa.yml | 2 +-
