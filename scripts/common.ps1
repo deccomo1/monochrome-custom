@@ -5,8 +5,13 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
-$script:DesktopDirDefault = Join-Path $env:USERPROFILE 'OneDrive\Documents\monochromeDESKTOP'
-$script:MobileDirDefault  = Join-Path $env:USERPROFILE 'OneDrive\Documents\monochromeMOBILE'
+$script:ProjectsDirDefault = Join-Path $env:USERPROFILE 'OneDrive\Documents\monochrome'
+if (-not (Test-Path (Join-Path $script:ProjectsDirDefault 'monochromeDESKTOP'))) {
+    $legacyDir = Join-Path $env:USERPROFILE 'OneDrive\Documents'
+    if (Test-Path (Join-Path $legacyDir 'monochromeDESKTOP')) { $script:ProjectsDirDefault = $legacyDir }
+}
+$script:DesktopDirDefault = Join-Path $script:ProjectsDirDefault 'monochromeDESKTOP'
+$script:MobileDirDefault  = Join-Path $script:ProjectsDirDefault 'monochromeMOBILE'
 $script:InstalledExeDefault = Join-Path $env:LOCALAPPDATA 'Monochrome Desktop\monochromedesktop.exe'
 $script:IpaDefault = Join-Path $env:USERPROFILE 'Downloads\Monochrome-DesktopLocalSync-unsigned.ipa'
 $script:DesktopBackupRepo = 'deccomo1/monochrome-desktop-custom'

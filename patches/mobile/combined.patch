@@ -249,6 +249,347 @@ index ae71b7d..e3cda77 100644
      #[test]
      fn helpers() {
          assert_eq!(file_stem("12/3:a"), "12_3_a");
+diff --git a/core/src/scrobble/mod.rs b/core/src/scrobble/mod.rs
+index 97999ab..202327a 100644
+--- a/core/src/scrobble/mod.rs
++++ b/core/src/scrobble/mod.rs
+@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
+ const SECRETS_KEY: &str = "scrobble";
+ const CALLBACK_HOST: &str = "scrobble-callback";
+ const MAX_AGE_S: i64 = 14 * 24 * 3600;
+-const MAX_ATTEMPTS: u32 = 12;
++const MAX_BACKOFF_S: u64 = 600;
+ const CAP_S: u64 = 240;
+ const MIN_AS_DURATION: i64 = 30;
+ 
+@@ -145,8 +145,6 @@ struct Pending {
+     job: Job,
+     entry: Entry,
+     ts: i64,
+-    #[serde(default)]
+-    attempts: u32,
+ }
+ 
+ struct Play {
+@@ -223,6 +221,7 @@ pub struct Scrobbler {
+     again: AtomicBool,
+     retry_gen: AtomicU64,
+     backoff: Mutex<u64>,
++    api_override: Mutex<Option<String>>,
+ }
+ 
+ impl Scrobbler {
+@@ -299,13 +298,17 @@ impl Scrobbler {
+         Ok(found)
+     }
+ 
++    fn api(&self, default: &'static str) -> String {
++        self.api_override.lock().unwrap().clone().unwrap_or_else(|| default.to_string())
++    }
++
+     async fn now_playing(&self, service: ScrobbleService, e: &Entry) -> Result<(), SendError> {
+         if service == ScrobbleService::ListenBrainz {
+             let (base, token) = self.lb_creds();
+             return lb_post(&self.http, &format!("{base}/1/submit-listens"), &token, &lb_body("playing_now", e, None, None)).await;
+         }
+         let (Some(c), Some(sk)) = (self.as_creds(service), self.session_key(service)) else { return Ok(()) };
+-        as_call(&self.http, c.api, &signed(&c.key, &c.secret, "track.updateNowPlaying", track_params(e, c.split, None), Some(&sk))).await.map(|_| ())
++        as_call(&self.http, &self.api(c.api), &signed(&c.key, &c.secret, "track.updateNowPlaying", track_params(e, c.split, None), Some(&sk))).await.map(|_| ())
+     }
+ 
+     async fn send(&self, p: &Pending) -> Result<(), SendError> {
+@@ -345,7 +348,7 @@ impl Scrobbler {
+                     Job::Love => ("track.love", love_params(&p.entry, c.split)),
+                     Job::Unlove => ("track.unlove", love_params(&p.entry, c.split)),
+                 };
+-                as_call(&self.http, c.api, &signed(&c.key, &c.secret, method, params, Some(&sk))).await.map(|_| ())
++                as_call(&self.http, &self.api(c.api), &signed(&c.key, &c.secret, method, params, Some(&sk))).await.map(|_| ())
+             }
+         }
+     }
+@@ -361,7 +364,7 @@ impl Scrobbler {
+     }
+ 
+     fn pending(service: ScrobbleService, job: Job, entry: &Entry, ts: i64) -> Pending {
+-        Pending { id: uuid::Uuid::new_v4().to_string(), service, job, entry: entry.clone(), ts, attempts: 0 }
++        Pending { id: uuid::Uuid::new_v4().to_string(), service, job, entry: entry.clone(), ts }
+     }
+ 
+     fn kick(self: &Arc<Self>) {
+@@ -373,34 +376,30 @@ impl Scrobbler {
+         let items = self.queue.read(|q| q.clone());
+         let now = now_s();
+         let mut done: HashSet<String> = HashSet::new();
+-        let mut bumped: HashSet<String> = HashSet::new();
+         let mut blocked: HashSet<ScrobbleService> = HashSet::new();
+         for p in &items {
+             if blocked.contains(&p.service) {
+                 continue;
+             }
+-            if !self.active(p.service) || now - p.ts > MAX_AGE_S || p.attempts >= MAX_ATTEMPTS {
++            if now - p.ts > MAX_AGE_S || !self.connected(p.service) {
+                 done.insert(p.id.clone());
+                 continue;
+             }
++            if !self.service_prefs(p.service).enabled {
++                continue;
++            }
+             match self.send(p).await {
+                 Err(e) if e.retry => {
+                     blocked.insert(p.service);
+-                    if e.code.is_some() {
+-                        bumped.insert(p.id.clone());
+-                    }
+                 }
+                 _ => {
+                     done.insert(p.id.clone());
+                 }
+             }
+         }
+-        if !done.is_empty() || !bumped.is_empty() {
++        if !done.is_empty() {
+             self.queue.update(|q| {
+                 q.retain(|p| !done.contains(&p.id));
+-                for p in q.iter_mut().filter(|p| bumped.contains(&p.id)) {
+-                    p.attempts += 1;
+-                }
+                 true
+             });
+         }
+@@ -416,7 +415,7 @@ impl Scrobbler {
+             self.again.store(false, Ordering::SeqCst);
+             let blocked = self.flush_pass().await;
+             self.flushing.store(false, Ordering::SeqCst);
+-            if !blocked.is_empty() || !self.again.load(Ordering::SeqCst) {
++            if !self.again.load(Ordering::SeqCst) {
+                 break blocked;
+             }
+         };
+@@ -427,7 +426,7 @@ impl Scrobbler {
+         }
+         let wait = {
+             let mut b = self.backoff.lock().unwrap();
+-            *b = if *b == 0 { 60 } else { (*b * 2).min(1800) };
++            *b = if *b == 0 { 60 } else { (*b * 2).min(MAX_BACKOFF_S) };
+             *b
+         };
+         let this = self.clone();
+@@ -541,6 +540,7 @@ impl Scrobbler {
+             again: AtomicBool::new(false),
+             retry_gen: AtomicU64::new(0),
+             backoff: Mutex::new(0),
++            api_override: Mutex::new(None),
+         });
+         this.kick();
+         this
+@@ -619,7 +619,7 @@ impl Scrobbler {
+     pub async fn begin_auth(self: Arc<Self>, service: ScrobbleService) -> Result<String> {
+         run(async move {
+             let c = self.require_as(service)?;
+-            let v = as_call(&self.http, c.api, &signed(&c.key, &c.secret, "auth.getToken", vec![], None)).await?;
++            let v = as_call(&self.http, &self.api(c.api), &signed(&c.key, &c.secret, "auth.getToken", vec![], None)).await?;
+             let token =
+                 v.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| CoreError::Malformed("Malformed response".into()))?.to_string();
+             *self.pending_auth.lock().unwrap() = Some((service, token.clone()));
+@@ -643,7 +643,7 @@ impl Scrobbler {
+             let pending = self.pending_auth.lock().unwrap().clone().filter(|(s, _)| *s == service).map(|(_, t)| t);
+             let token = from_cb.or(pending).ok_or_else(|| CoreError::msg(CoreMessage::ScrobbleAuthIncomplete))?;
+             let c = self.require_as(service)?;
+-            let v = as_call(&self.http, c.api, &signed(&c.key, &c.secret, "auth.getSession", vec![("token".into(), token)], None)).await?;
++            let v = as_call(&self.http, &self.api(c.api), &signed(&c.key, &c.secret, "auth.getSession", vec![("token".into(), token)], None)).await?;
+             let name = self.connect_session(service, &v)?;
+             *self.pending_auth.lock().unwrap() = None;
+             self.kick();
+@@ -656,7 +656,7 @@ impl Scrobbler {
+         run(async move {
+             let c = self.require_as(ScrobbleService::LastFm)?;
+             let params = vec![("username".to_string(), username.trim().to_string()), ("password".to_string(), password)];
+-            let v = as_call(&self.http, c.api, &signed(&c.key, &c.secret, "auth.getMobileSession", params, None)).await?;
++            let v = as_call(&self.http, &self.api(c.api), &signed(&c.key, &c.secret, "auth.getMobileSession", params, None)).await?;
+             let name = self.connect_session(ScrobbleService::LastFm, &v)?;
+             self.kick();
+             Ok(name)
+@@ -799,6 +799,7 @@ impl Scrobbler {
+     }
+ 
+     pub fn flush(self: Arc<Self>) {
++        *self.backoff.lock().unwrap() = 0;
+         self.kick();
+     }
+ }
+@@ -842,5 +843,172 @@ mod tests {
+         assert_eq!(back[0].service, ScrobbleService::Maloja);
+         assert_eq!(back[0].job, Job::Scrobble);
+         assert_eq!(back[0].entry, entry);
++        // Older queue files carried an `attempts` counter; unknown fields must still load.
++        let legacy = r#"[{"id":"x","service":"lastfm","job":"scrobble","entry":{"artist":"A","track":"T"},"ts":5,"attempts":3}]"#;
++        let legacy: Vec<Pending> = serde_json::from_str(legacy).unwrap();
++        assert_eq!(legacy[0].service, ScrobbleService::LastFm);
++        assert_eq!(legacy[0].ts, 5);
++    }
++
++    #[derive(Default)]
++    struct MemStorage(Mutex<HashMap<String, String>>);
++
++    impl SecureStorage for MemStorage {
++        fn read(&self, key: String) -> Option<String> {
++            self.0.lock().unwrap().get(&key).cloned()
++        }
++
++        fn write(&self, key: String, value: Option<String>) {
++            let mut s = self.0.lock().unwrap();
++            match value {
++                Some(v) => {
++                    s.insert(key, v);
++                }
++                None => {
++                    s.remove(&key);
++                }
++            }
++        }
++    }
++
++    fn temp_dir() -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("mono-scrobble-{}", uuid::Uuid::new_v4()));
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn lastfm_scrobbler(dir: &std::path::Path) -> Arc<Scrobbler> {
++        std::fs::write(dir.join("scrobble.json"), r#"{"threshold":75,"services":{"lastfm":{"enabled":true,"love":false}}}"#).unwrap();
++        let storage = Arc::new(MemStorage::default());
++        storage.write("scrobble".into(), Some(r#"{"sessions":{"lastfm":{"key":"sk","name":"alice"}}}"#.into()));
++        Scrobbler::new(dir.to_string_lossy().into_owned(), "test".into(), storage)
++    }
++
++    fn local_track() -> Track {
++        Track {
++            id: "desktop-local".into(),
++            title: "Offline Song".into(),
++            artists: vec![crate::models::ArtistRef { id: "a".into(), name: "Test Artist".into() }],
++            album_id: None,
++            album_title: Some("Local Album".into()),
++            artwork: None,
++            duration_ms: 100_000,
++            explicit: false,
++            track_number: Some(1),
++            disc_number: None,
++            playable: true,
++            isrc: None,
++            release_date: None,
++        }
++    }
++
++    fn scrobble_server(reply: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
++        use std::io::{BufRead, BufReader, Read, Write};
++        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++        let root = format!("http://{}", listener.local_addr().unwrap());
++        let seen = Arc::new(Mutex::new(vec![]));
++        let log = seen.clone();
++        std::thread::spawn(move || {
++            for stream in listener.incoming().flatten() {
++                let mut reader = BufReader::new(stream.try_clone().unwrap());
++                let mut line = String::new();
++                if reader.read_line(&mut line).is_err() {
++                    continue;
++                }
++                let mut len = 0usize;
++                loop {
++                    line.clear();
++                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
++                        break;
++                    }
++                    if line == "\r\n" || line == "\n" {
++                        break;
++                    }
++                    let lower = line.to_ascii_lowercase();
++                    if let Some(v) = lower.strip_prefix("content-length:") {
++                        len = v.trim().parse().unwrap_or(0);
++                    }
++                }
++                let mut body = vec![0u8; len];
++                let _ = reader.read_exact(&mut body);
++                let body = String::from_utf8_lossy(&body).into_owned();
++                log.lock().unwrap().push(body.clone());
++                let (code, resp) = reply(&body);
++                let mut out = reader.into_inner();
++                let _ = write!(out, "HTTP/1.1 {code} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp}", resp.len());
++            }
++        });
++        (root, seen)
++    }
++
++    #[test]
++    fn offline_play_is_scrobbled_when_online_again() {
++        let dir = temp_dir();
++        let s = lastfm_scrobbler(&dir);
++        s.clone().set_threshold(1);
++        *s.api_override.lock().unwrap() = Some("http://127.0.0.1:1/2.0/".into());
++        let started = now_s();
++        s.clone().playback(Some(local_track()), "session-1".into(), true);
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while s.state().queued != 1 && Instant::now() < deadline {
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        assert_eq!(s.state().queued, 1, "offline play should stay queued");
++        std::thread::sleep(Duration::from_millis(300));
++        assert_eq!(s.state().queued, 1, "a failed network send must not discard the scrobble");
++        let queued_json = std::fs::read_to_string(dir.join("scrobble-queue.json")).unwrap_or_default();
++        assert!(queued_json.contains("Offline Song"), "pending scrobble should be persisted: {queued_json}");
++
++        let (root, seen) = scrobble_server(|body| {
++            if body.contains("method=track.scrobble") {
++                (200, r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":0}}}"#.into())
++            } else {
++                (200, "{}".into())
++            }
++        });
++        *s.api_override.lock().unwrap() = Some(format!("{root}/2.0/"));
++        s.clone().flush();
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while s.state().queued != 0 && Instant::now() < deadline {
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        assert_eq!(s.state().queued, 0, "queued scrobble should flush once online");
++        let sent = seen.lock().unwrap().clone();
++        let scrobble = sent.iter().find(|b| b.contains("method=track.scrobble")).expect("scrobble request");
++        assert!(scrobble.contains("artist=Test+Artist"), "body: {scrobble}");
++        assert!(scrobble.contains("track=Offline+Song"), "body: {scrobble}");
++        assert!(scrobble.contains("album=Local+Album"), "body: {scrobble}");
++        assert!(scrobble.contains("sk=sk"), "body: {scrobble}");
++        let ts: i64 = scrobble
++            .split('&')
++            .find_map(|p| p.strip_prefix("timestamp="))
++            .expect("timestamp")
++            .parse()
++            .expect("numeric timestamp");
++        assert!((started - ts).abs() <= 2, "scrobble should keep the original play time: {started} vs {ts}");
++    }
++
++    #[test]
++    fn disabled_service_keeps_queue_until_reenabled() {
++        let dir = temp_dir();
++        let s = lastfm_scrobbler(&dir);
++        s.clone().set_enabled(ScrobbleService::LastFm, false);
++        let (root, seen) = scrobble_server(|body| {
++            assert!(body.contains("method=track.scrobble"));
++            (200, r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":0}}}"#.into())
++        });
++        *s.api_override.lock().unwrap() = Some(format!("{root}/2.0/"));
++        let entry = Entry::from_track(&local_track());
++        s.enqueue(vec![Scrobbler::pending(ScrobbleService::LastFm, Job::Scrobble, &entry, now_s())]);
++        crate::rt::rt().block_on(s.flush_pass());
++        assert_eq!(s.state().queued, 1);
++        assert!(seen.lock().unwrap().is_empty());
++        s.clone().set_enabled(ScrobbleService::LastFm, true);
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while s.state().queued != 0 && Instant::now() < deadline {
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        assert_eq!(s.state().queued, 0);
++        assert_eq!(seen.lock().unwrap().len(), 1);
+     }
+ }
 diff --git a/core/src/streams.rs b/core/src/streams.rs
 index 54c7822..9493870 100644
 --- a/core/src/streams.rs
@@ -319,7 +660,7 @@ index 54c7822..9493870 100644
          assert_eq!(parse_play(404, None, r#"{"error":"NOT_AVAILABLE"}"#, "high"), PlayReply::Unavailable);
          assert_eq!(parse_play(401, None, r#"{"error":"SESSION_REQUIRED"}"#, "high"), PlayReply::SessionRequired);
 diff --git a/ios/Monochrome/App/AppModel.swift b/ios/Monochrome/App/AppModel.swift
-index ee8380a..3d2ef62 100644
+index ee8380a..8788a1e 100644
 --- a/ios/Monochrome/App/AppModel.swift
 +++ b/ios/Monochrome/App/AppModel.swift
 @@ -144,6 +144,7 @@ final class AppModel {
@@ -338,8 +679,17 @@ index ee8380a..3d2ef62 100644
          library = LibraryStore(data: data)
          home = HomeFeedStore(data: data)
          session = SessionStore(data: data)
+@@ -206,6 +208,8 @@ final class AppModel {
+ 
+     func start() async {
+         Audio.configure()
++        // Touch the hook at launch so queue items saved from an offline session flush as soon as possible.
++        ScrobbleHook.shared.flush()
+         if ProcessInfo.processInfo.arguments.contains("-MonoDemoChallenge") { session.showDemoFailure() }
+         await account.restore()
+     }
 diff --git a/ios/Monochrome/App/MonochromeApp.swift b/ios/Monochrome/App/MonochromeApp.swift
-index b752ee8..a8048e3 100644
+index b752ee8..4172313 100644
 --- a/ios/Monochrome/App/MonochromeApp.swift
 +++ b/ios/Monochrome/App/MonochromeApp.swift
 @@ -16,12 +16,14 @@ struct MonochromeApp: App {
@@ -362,7 +712,7 @@ index b752ee8..a8048e3 100644
                  }
                  .onChange(of: phase, initial: true) { _, p in
 -                    if p == .active { model.data.shared.setActive(active: true); model.account.refreshIfStale(); model.devices.reconnect(); model.party.reconnect(); Updater.shared.checkIfDue() }
-+                    if p == .active { model.data.shared.setActive(active: true); model.account.refreshIfStale(); model.devices.reconnect(); model.party.reconnect(); Updater.shared.checkIfDue(); Task { await model.desktop.refreshIfConfigured() } }
++                    if p == .active { model.data.shared.setActive(active: true); ScrobbleHook.shared.flush(); model.account.refreshIfStale(); model.devices.reconnect(); model.party.reconnect(); Updater.shared.checkIfDue(); Task { await model.desktop.refreshIfConfigured() } }
                      if p == .background { model.player.saveQueue(); model.data.shared.setActive(active: false) }
                  }
          }
@@ -1315,6 +1665,56 @@ index ab31cdf..5932d0a 100644
          if data.localFile(trackId: track.id) != nil {
              return try await data.resolveStream(trackId: track.id, quality: library.state.quality)
          }
+diff --git a/ios/Monochrome/Playback/ScrobbleHook.swift b/ios/Monochrome/Playback/ScrobbleHook.swift
+index de4e349..23df6cd 100644
+--- a/ios/Monochrome/Playback/ScrobbleHook.swift
++++ b/ios/Monochrome/Playback/ScrobbleHook.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import MonochromeCore
++import Network
+ import Observation
+ 
+ @MainActor
+@@ -10,6 +11,8 @@ final class ScrobbleHook {
+     @ObservationIgnored let core: Scrobbler
+     private(set) var state: ScrobbleState
+     @ObservationIgnored private var last: (String, Bool)?
++    @ObservationIgnored private let monitor = NWPathMonitor()
++    @ObservationIgnored private var online = true
+ 
+     private init() {
+         let dir = URL.applicationSupportDirectory.appending(path: "core", directoryHint: .isDirectory)
+@@ -17,10 +20,29 @@ final class ScrobbleHook {
+         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+         core = Scrobbler(dataDir: dir.path, userAgent: "Monochrome-iOS/\(version)", storage: ScrobbleKeychain())
+         state = core.state()
++        monitor.pathUpdateHandler = { [weak self] path in
++            let ok = path.status == .satisfied
++            Task { @MainActor in
++                guard let self else { return }
++                let cameOnline = ok && !self.online
++                self.online = ok
++                if cameOnline { self.flush() }
++            }
++        }
++        monitor.start(queue: DispatchQueue(label: "st.monochrome.scrobble.path"))
+     }
+ 
+     func refresh() { state = core.state() }
+ 
++    /// Sends anything waiting in the persistent Last.fm/ListenBrainz queue and resets retry backoff.
++    func flush() {
++        core.flush()
++        Task { [weak self] in
++            try? await Task.sleep(for: .milliseconds(1500))
++            self?.refresh()
++        }
++    }
++
+     func update(_ item: QueueItem?, playing: Bool) {
+         playback(item.map { MonochromeCore.Track($0.track) }, session: item?.id.uuidString ?? "", playing: playing)
+     }
 diff --git a/ios/Monochrome/UI/Components/Downloads.swift b/ios/Monochrome/UI/Components/Downloads.swift
 index 4739e0b..0d6feb9 100644
 --- a/ios/Monochrome/UI/Components/Downloads.swift
@@ -2711,6 +3111,36 @@ index 1059d44..fb83aab 100644
          let found = await model.data.similar(to: Array(seeds.shuffled().prefix(10)), excluding: exclude, limit: 20)
          guard !Task.isCancelled else { return }
          suggestions = found.filter { !exclude.contains($0.id) }
+diff --git a/ios/Monochrome/UI/Screens/ScrobblingScreen.swift b/ios/Monochrome/UI/Screens/ScrobblingScreen.swift
+index 7d75a3d..1dd96eb 100644
+--- a/ios/Monochrome/UI/Screens/ScrobblingScreen.swift
++++ b/ios/Monochrome/UI/Screens/ScrobblingScreen.swift
+@@ -117,7 +117,7 @@ struct ScrobblingScreen: View {
+                 .padding(.vertical, 10)
+                 if s.queued > 0 {
+                     ScrobbleRow(title: String(localized: "Waiting to send"), subtitle: String(localized: "\(Int(s.queued)) items will be sent when you're online")) {
+-                        RowButton(title: "Retry") { hook.core.flush() }
++                        RowButton(title: "Retry") { hook.flush() }
+                     }
+                 }
+                 ForEach([ScrobbleService.sonosphere, .lastFm, .libreFm], id: \.self) { service in
+@@ -154,9 +154,14 @@ struct ScrobblingScreen: View {
+         .background(Mono.black)
+         .nativeNav("Scrobbling")
+         .onAppear {
+-            hook.refresh()
+             threshold = Double(hook.state.threshold)
+-            hook.core.flush()
++            hook.flush()
++        }
++        .task {
++            while !Task.isCancelled {
++                try? await Task.sleep(for: .seconds(2))
++                hook.refresh()
++            }
+         }
+         .sheet(item: $sheet) { which in
+             switch which {
 diff --git a/ios/Monochrome/UI/Screens/SettingsScreens.swift b/ios/Monochrome/UI/Screens/SettingsScreens.swift
 index e4cd4ad..9f50517 100644
 --- a/ios/Monochrome/UI/Screens/SettingsScreens.swift

@@ -37,6 +37,10 @@ Everything here is plain **PowerShell + Git + GitHub**. No OpenCode-specific too
   - Resolves relative `/a/...` stream URLs (Cesium source) against the API root.
   - Automatic download failures exclude the failed source via `failed=<grant rid>` and retry another source (up to 5 attempts, partial file discarded); if no alternative exists it retries the original source with a fresh grant.
   - Downloads tab lists failed tracks with their error message (`No stream available (404)`, etc. — tracks the streaming API reports as `NOT_AVAILABLE` have no source and can't be downloaded until the service adds them).
+- **Offline scrobbling** (`core/src/scrobble/mod.rs`, `ios/Monochrome/Playback/ScrobbleHook.swift`):
+  - Plays that cross the scrobble threshold while offline are written to `Application Support/core/scrobble-queue.json` with the original play timestamp.
+  - The queue retries in the background and flushes immediately when the app launches, returns to the foreground, or comes back online (`NWPathMonitor` in `ScrobbleHook`); `ScrobblingScreen` shows **Waiting to send** with a Retry button while items are pending.
+  - Network failures keep queued items and do not consume retry attempts; retry backoff caps at 10 minutes and is reset when a flush is requested. Disabling a service keeps its queue; disconnecting discards it. Last.fm's 14-day timestamp limit applies.
 - **App updates**: version `1.0.1`, build number = CI run number; bundle ID stays `st.monochrome.ios`. Settings → Updates shows `short-version (build)`. Installing a new IPA **over** the old app with the same Apple ID keeps all app data (pairing, downloads, covers, playlists, settings).
 
 ---
@@ -45,11 +49,11 @@ Everything here is plain **PowerShell + Git + GitHub**. No OpenCode-specific too
 
 | Layer | Local path | Backup / push target | Upstream to rebase on |
 |---|---|---|---|
-| Desktop outer repo | `C:\Users\woori\OneDrive\Documents\monochromeDESKTOP` | `https://github.com/deccomo1/monochrome-desktop-custom` branch `main` (local remote `custom`) | `https://github.com/monochrome-music/desktop-app` branch `main` (local remote `origin`) |
+| Desktop outer repo | `C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP` | `https://github.com/deccomo1/monochrome-desktop-custom` branch `main` (local remote `custom`) | `https://github.com/monochrome-music/desktop-app` branch `main` (local remote `origin`) |
 | Desktop v2 frontend | `…\monochromeDESKTOP\web` (nested git checkout, ignored by outer repo) | `https://github.com/deccomo1/monochrome` branch `v2` (local remote `origin`) | `https://github.com/monochrome-music/monochrome` branch `v2` |
-| iPhone source | `C:\Users\woori\OneDrive\Documents\monochromeMOBILE` | `https://github.com/deccomo1/mobile` branch `desktop-local-sync` (fork; **Actions disabled by GitHub**) | `https://github.com/monochrome-music/mobile` branch `main` (local remote `origin`) |
+| iPhone source | `C:\Users\woori\OneDrive\Documents\monochrome\monochromeMOBILE` | `https://github.com/deccomo1/mobile` branch `desktop-local-sync` (fork; **Actions disabled by GitHub**) | `https://github.com/monochrome-music/mobile` branch `main` (local remote `origin`) |
 | iPhone build mirror | — | `https://github.com/deccomo1/mobile-build` branch `desktop-local-sync` (**public non-fork; Actions run here**) | — |
-| This toolkit | `C:\Users\woori\OneDrive\Documents\monochrome-custom` | `https://github.com/deccomo1/monochrome-custom` | — |
+| This toolkit | `C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom` | `https://github.com/deccomo1/monochrome-custom` | — |
 | Patches | `…\monochrome-custom\patches` | included in this repo | base commits listed in `patches\README.md` |
 
 Installed paths:
@@ -76,7 +80,7 @@ Installed paths:
 
 ## 4. Everyday commands (no AI needed)
 
-From `C:\Users\woori\OneDrive\Documents\monochrome-custom` (or double-click `status.cmd`, `build-desktop.cmd`, `build-ios.cmd` in that folder if you prefer not to type commands):
+From `C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom` (or double-click `status.cmd`, `build-desktop.cmd`, `build-ios.cmd` in that folder if you prefer not to type commands):
 
 ```powershell
 # 1. Check installed exe, repos, sync server, latest IPA and upstream commits
@@ -96,7 +100,7 @@ Manual equivalents if a script ever needs debugging:
 
 ```powershell
 # Desktop
-cd C:\Users\woori\OneDrive\Documents\monochromeDESKTOP
+cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP
 $env:LIBCLANG_PATH = "$env:APPDATA\Python\Python310\site-packages\clang\native"
 npx tauri build --no-bundle
 # stop monochromedesktop, copy src-tauri\target\release\monochromedesktop.exe over the installed exe, relaunch
@@ -126,17 +130,17 @@ The official desktop app checks `https://github.com/monochrome-music/desktop-app
 2. **Adopt the new official version + custom changes**: update sources, rebase, rebuild:
    ```powershell
    # Desktop outer
-   cd C:\Users\woori\OneDrive\Documents\monochromeDESKTOP
+   cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP
    git status                      # commit any local work first
    git fetch origin
    git rebase origin/main          # replays custom commits 5ac7d03..fdbbcf7 onto new upstream
    # resolve conflicts (key custom files listed below), then:
-   pwsh -File C:\Users\woori\OneDrive\Documents\monochrome-custom\scripts\build-desktop.ps1
+   pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\build-desktop.ps1
    git push custom main
    ```
    ```powershell
    # Frontend v2 (nested repo)
-   cd C:\Users\woori\OneDrive\Documents\monochromeDESKTOP\web
+   cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP\web
    git status
    git fetch origin
    git remote add upstream https://github.com/monochrome-music/monochrome.git   # only if missing
@@ -154,23 +158,23 @@ The official desktop app checks `https://github.com/monochrome-music/desktop-app
 # Example: fresh upstream desktop checkout on top of latest origin/main
 git fetch origin
 git checkout -b custom-reapply origin/main
-git am --3way C:\Users\woori\OneDrive\Documents\monochrome-custom\patches\desktop-outer\*.patch
+git am --3way C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\patches\desktop-outer\*.patch
 # (or: git apply --3way ...\combined.patch; then commit manually)
 ```
 Patches are informational; they carry pre-image context from the base commit, so conflicts after upstream changes are expected — resolve them using the patch + custom source in `deccomo1/monochrome-desktop-custom` / `deccomo1/monochrome` as reference. An AI can help here (see `AI-HANDOFF.md`).
 
 ### C. Official iPhone app update came out (new upstream mobile main)
 ```powershell
-cd C:\Users\woori\OneDrive\Documents\monochromeMOBILE
+cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeMOBILE
 git status
 git checkout desktop-local-sync
 git fetch origin                # origin = monochrome-music/mobile (may need: git fetch --unshallow origin)
-git rebase origin/main          # replays custom commits ac50c6b..5d2fe80 onto new upstream main
+git rebase origin/main          # replays custom commits c3142bc..de8fa36 onto new upstream main
 # resolve conflicts (see key files below)
 git push https://github.com/deccomo1/mobile.git HEAD:desktop-local-sync
-pwsh -File C:\Users\woori\OneDrive\Documents\monochrome-custom\scripts\build-ios.ps1
+pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\build-ios.ps1
 ```
-Key mobile custom files: `core/src/streams.rs` (relative URLs, `mark_download_failed`, `has_failed_source`, `reset_failed_source`), `core/src/downloads.rs` (download failover/retry logic), `ios/Monochrome/Data/DesktopLibraryStore.swift`, `DesktopLibraryScreen.swift`, `CoreData.swift` (offline copy wiring / desktop stream guards), `Data/DownloadStore.swift`, `UI/Components/Downloads.swift`, `Sheets.swift`, `TrackMenuExtras.swift`, `TrackSelection.swift`, `Screens/DetailScreens.swift`, `HomeScreen.swift`, `PlaylistTools.swift`, `QueueActions.swift`, `Screens/LibraryScreen.swift`, `ios/project.yml` + `Info.plist` (ATS/local network, version/build), `.github/workflows/build-ios-ipa.yml`.
+Key mobile custom files: `core/src/streams.rs` (relative URLs, `mark_download_failed`, `has_failed_source`, `reset_failed_source`), `core/src/downloads.rs` (download failover/retry logic), `core/src/scrobble/mod.rs` (persistent offline scrobble queue/retry), `ios/Monochrome/Playback/ScrobbleHook.swift` (network/foreground flush), `Screens/ScrobblingScreen.swift`, `ios/Monochrome/Data/DesktopLibraryStore.swift`, `DesktopLibraryScreen.swift`, `CoreData.swift` (offline copy wiring / desktop stream guards), `Data/DownloadStore.swift`, `UI/Components/Downloads.swift`, `Sheets.swift`, `TrackMenuExtras.swift`, `TrackSelection.swift`, `Screens/DetailScreens.swift`, `HomeScreen.swift`, `PlaylistTools.swift`, `QueueActions.swift`, `Screens/LibraryScreen.swift`, `ios/project.yml` + `Info.plist` (ATS/local network, version/build), `.github/workflows/build-ios-ipa.yml`.
 If you don't want to rebase, an alternative is to build the custom IPA from the last good branch and simply test whether the official update's server/API still works with it; but you'll miss upstream bug fixes/features.
 If the local mobile clone is shallow and history is missing: `git fetch --unshallow origin` (or clone `deccomo1/mobile` fresh).
 
@@ -180,8 +184,9 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 3. On iPhone **Local Files**: play, download one album/track, enable airplane mode/offline, confirm local downloads + covers still show.
 4. A desktop-synced playlist with local files lists them, plays the downloaded copy offline, and `… → Add local files…` adds a local track.
 5. If downloads fail on some tracks, check Downloads tab error text (`No stream available (404)` means the streaming service has no source, not a build bug).
-6. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
-7. Regenerate patches (§7) and update `STATE.md`.
+6. Offline scrobbling: with Last.fm connected and enabled, play a downloaded track in airplane mode past the scrobble threshold, confirm **Settings → Scrobbling** shows **Waiting to send**, then reconnect (or foreground the app) and confirm the queue clears and Last.fm shows the track at the original play time.
+7. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
+8. Regenerate patches (§7) and update `STATE.md`.
 
 ---
 
@@ -196,6 +201,7 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 | Playlists from desktop missing on phone, or local tracks not updating | Playlists sync via the Monochrome account (cloud `/api/sync`, shared via `/api/shared`), **not** the LAN server. Sign in on both desktop and phone with the same account, and make sure desktop has a saved login (it was signed out at one point). |
 | Local-file covers blank offline | Open Local Files once with desktop reachable and press Refresh/foreground the app; check `Application Support/DesktopCovers` gets populated. Covers are prefetched on successful refresh and cleared on Disconnect. |
 | Some songs won't download | Downloads tab shows the reason. `No stream available (404)` = the streaming API has no source for that track (`NOT_AVAILABLE`), cannot be fixed in the app; wait/retry later or add a local file copy to the shared folder and add it to the playlist. Slow/dead upstream sources (e.g. Bromine) are handled by retrying another source; core failover lives in `core/src/streams.rs`/`downloads.rs`. |
+| Offline plays not showing on Last.fm | **Settings → Scrobbling** should show Last.fm as Connected with **Enable scrobbling** on. After offline plays that pass the threshold it lists **Waiting to send**; the queue flushes on reconnect, app foreground or launch (or tap Retry). Disconnecting Last.fm discards unsent scrobbles, and Last.fm ignores scrobbles older than 14 days. |
 | IPA workflow fails with Metal toolchain error | Workflow installs it (`xcodebuild -downloadComponent MetalToolchain`); keep that step. Archive errors are in logs downloaded by `build-ios.ps1` (or the run URL). |
 | IPA build never starts / “Workflows are not currently running on this fork” | GitHub disabled Actions on `deccomo1/mobile` (fork usage). Build from `deccomo1/mobile-build` (script does this). Re-enable fork workflows from the fork's Actions page if you prefer; or create another public non-fork repo and pass `-MirrorRepo`. |
 | IPA build takes >45 min / runner cancelled during core build | The workflow builds the device core with `--config profile.release.lto=false`, `codegen-units=16`, `opt-level=2`; keep those flags and the source-hash cache key. Full LTO was too slow on the Intel runner. |
@@ -212,16 +218,16 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 After you make and verify new custom commits, refresh the reference patches (from the toolkit root):
 
 ```powershell
-$p = 'C:\Users\woori\OneDrive\Documents\monochrome-custom\patches'
+$p = 'C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\patches'
 # Desktop outer: base is the upstream commit you last rebased onto (here c54104e); adjust <BASE> if newer
-git -C C:\Users\woori\OneDrive\Documents\monochromeDESKTOP format-patch origin/main..HEAD -o "$p\desktop-outer" --zero-commit
-git -C C:\Users\woori\OneDrive\Documents\monochromeDESKTOP diff origin/main..HEAD | Set-Content "$p\desktop-outer\combined.patch" -Encoding UTF8
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP format-patch origin/main..HEAD -o "$p\desktop-outer" --zero-commit
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP diff origin/main..HEAD | Set-Content "$p\desktop-outer\combined.patch" -Encoding UTF8
 # Web v2: base 48f4969 is the last pre-custom commit; use upstream/<base> after future rebases
-git -C C:\Users\woori\OneDrive\Documents\monochromeDESKTOP\web format-patch 48f4969..HEAD -o "$p\web-v2" --zero-commit
-git -C C:\Users\woori\OneDrive\Documents\monochromeDESKTOP\web diff 48f4969..HEAD | Set-Content "$p\web-v2\combined.patch" -Encoding UTF8
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP\web format-patch 48f4969..HEAD -o "$p\web-v2" --zero-commit
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP\web diff 48f4969..HEAD | Set-Content "$p\web-v2\combined.patch" -Encoding UTF8
 # Mobile: base is local main (upstream base before custom commits)
-git -C C:\Users\woori\OneDrive\Documents\monochromeMOBILE format-patch main..desktop-local-sync -o "$p\mobile" --zero-commit
-git -C C:\Users\woori\OneDrive\Documents\monochromeMOBILE diff main..desktop-local-sync | Set-Content "$p\mobile\combined.patch" -Encoding UTF8
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeMOBILE format-patch main..desktop-local-sync -o "$p\mobile" --zero-commit
+git -C C:\Users\woori\OneDrive\Documents\monochrome\monochromeMOBILE diff main..desktop-local-sync | Set-Content "$p\mobile\combined.patch" -Encoding UTF8
 ```
 Delete old `.patch` files in each folder before regenerating if commit counts change. Update `STATE.md` with new commit hashes and IPA version/build. Push this toolkit repo (`git push origin main`).
 
