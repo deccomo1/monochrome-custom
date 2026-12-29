@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 09:47:05 +1100
+Subject: [PATCH 11/15] Retry failed downloads across stream sources and show
+ failure reasons
+
+---
+ core/src/downloads.rs                         | 100 +++++++++++++++++-
+ core/src/streams.rs                           |  37 ++++++-
+ ios/Monochrome/UI/Screens/LibraryScreen.swift |  21 +++-
+ 3 files changed, 153 insertions(+), 5 deletions(-)
+
+diff --git a/core/src/downloads.rs b/core/src/downloads.rs
+index ae71b7d..e3cda77 100644
+--- a/core/src/downloads.rs
++++ b/core/src/downloads.rs
+@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
+ use tokio::task::AbortHandle;
+ 
+ const MAX_ACTIVE: usize = 2;
+-const ATTEMPTS: u32 = 4;
++const ATTEMPTS: u32 = 5;
+ const PROGRESS_INTERVAL_MS: i64 = 250;
+ const COVER_TIMEOUT: Duration = Duration::from_secs(15);
+ const STAGED: &str = ".staged";
+@@ -541,6 +541,7 @@ impl Downloads {
+             }
+             switched = false;
+             let info = self.resolve(id, item.quality).await;
++            let resolved = info.is_ok();
+             let choice = info.as_ref().ok().and_then(|i| i.choice);
+             let result = match info {
+                 Ok(info) => self.fetch(&item, info).await,
+@@ -567,6 +568,24 @@ impl Downloads {
+                 Err(e) => {
+                     error = e.to_string();
+                     let gone = matches!(e, CoreError::Api { code: 404 | 451, .. } | CoreError::Malformed(_));
++                    if resolved && choice.is_none() {
++                        // Automatic source failed: exclude that source via its grant id so the
++                        // next resolve can be handed a different one by the API.
++                        self.streams.mark_download_failed(id);
++                        let _ = tokio::fs::remove_file(self.index.part(id)).await;
++                        if attempt + 1 < ATTEMPTS {
++                            switched = true;
++                            continue;
++                        }
++                        break;
++                    }
++                    if gone && choice.is_none() && attempt + 1 < ATTEMPTS && self.streams.has_failed_source(id) {
++                        // No alternate source was offered; retry the original source with a
++                        // fresh grant instead of giving up on a stale excluded-source state.
++                        self.streams.reset_failed_source(id);
++                        switched = true;
++                        continue;
++                    }
+                     if let Some(choice) = choice.filter(|_| gone || attempt + 2 == ATTEMPTS) {
+                         let _ = tokio::fs::remove_file(self.index.part(id)).await;
+                         self.streams.fall_back(id, item.quality.param(), choice);
+@@ -580,6 +599,9 @@ impl Downloads {
+             }
+         }
+         self.progress.lock().unwrap().remove(id);
++        let _ = tokio::fs::remove_file(self.index.part(id)).await;
++        // Leave no stale excluded-source/unavailable state behind so a manual retry starts fresh.
++        self.streams.reset_failed_source(id);
+         self.update_item(id, |i| {
+             i.state = DownloadState::Failed;
+             i.error = Some(error);
+@@ -953,6 +975,82 @@ mod tests {
+         assert!(seen.lock().unwrap().contains(&"/gone".to_string()));
+     }
+ 
++    fn wait_for(d: &Downloads, id: &str) -> DownloadItem {
++        for _ in 0..200 {
++            if d.index.get(id).is_some_and(|i| matches!(i.state, DownloadState::Completed | DownloadState::Failed)) {
++                break;
++            }
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        d.index.get(id).unwrap()
++    }
++
++    #[test]
++    fn failed_download_switches_source_and_resolves_relative_urls() {
++        let (root, seen) = crate::streams::tests::server(|p| {
++            if p.starts_with("/v2/play/") {
++                let (url, rid, source) = if p.contains("failed=r-bad") { ("/a/good", "r-good", "Cesium") } else { ("/a/bad", "r-bad", "Bromine") };
++                return (
++                    200,
++                    serde_json::json!({
++                        "url": url, "rid": rid, "source": source, "exp": now_ms() / 1000 + 86_400,
++                        "quality": "lossless", "lossless": true, "format": "flac"
++                    })
++                    .to_string(),
++                );
++            }
++            match p {
++                "/a/bad" => (503, String::new()),
++                "/a/good" => (200, format!("fLaC{}", "0".repeat(38))),
++                _ => (404, String::new()),
++            }
++        });
++        let (d, _streams, _l) = crate::streams::tests::downloads(&root);
++        d.enqueue(vec![item("1", DownloadState::Queued).track]);
++        let got = wait_for(&d, "1");
++        assert_eq!(got.state, DownloadState::Completed, "error: {:?}", got.error);
++        assert_eq!(got.bytes, 42);
++        let seen = seen.lock().unwrap();
++        assert!(seen.iter().any(|p| p.starts_with("/v2/play/1?") && p.contains("failed=r-bad")), "{seen:?}");
++        assert!(seen.iter().any(|p| p == "/a/good"), "{seen:?}");
++    }
++
++    #[test]
++    fn failed_download_retries_original_source_when_no_fallback() {
++        let fresh = Arc::new(Mutex::new(0usize));
++        let count = fresh.clone();
++        let (root, seen) = crate::streams::tests::server(move |p| {
++            if p.starts_with("/v2/play/") {
++                if p.contains("failed=") {
++                    return (404, r#"{"error":"NOT_AVAILABLE"}"#.into());
++                }
++                let mut n = count.lock().unwrap();
++                *n += 1;
++                let (url, rid) = if *n == 1 { ("/a/bad", "r-1") } else { ("/a/good", "r-2") };
++                return (
++                    200,
++                    serde_json::json!({
++                        "url": url, "rid": rid, "exp": now_ms() / 1000 + 86_400,
++                        "quality": "lossless", "lossless": true, "format": "flac"
++                    })
++                    .to_string(),
++                );
++            }
++            match p {
++                "/a/bad" => (503, String::new()),
++                "/a/good" => (200, format!("fLaC{}", "0".repeat(38))),
++                _ => (404, String::new()),
++            }
++        });
++        let (d, _streams, _l) = crate::streams::tests::downloads(&root);
++        d.enqueue(vec![item("1", DownloadState::Queued).track]);
++        let got = wait_for(&d, "1");
++        assert_eq!(got.state, DownloadState::Completed, "error: {:?}", got.error);
++        let seen = seen.lock().unwrap();
++        assert!(seen.iter().any(|p| p.contains("failed=r-1")), "{seen:?}");
++        assert_eq!(seen.iter().filter(|p| p.starts_with("/v2/play/1?") && !p.contains("failed=")).count(), 2, "{seen:?}");
++    }
++
+     #[test]
+     fn helpers() {
+         assert_eq!(file_stem("12/3:a"), "12_3_a");
+diff --git a/core/src/streams.rs b/core/src/streams.rs
+index 54c7822..9493870 100644
+--- a/core/src/streams.rs
++++ b/core/src/streams.rs
+@@ -308,7 +308,8 @@ fn format_of(raw: &str) -> &'static str {
+ }
+ 
+ fn grant_of(o: &Obj, requested: &str) -> Option<Grant> {
+-    let url = str_of(o, "url").filter(|u| u.starts_with("http"))?;
++    // Some sources return a relative `/a/...` URL; resolve it against the API root.
++    let url = str_of(o, "url").filter(|u| u.starts_with("http") || u.starts_with('/'))?;
+     let rid = str_of(o, "rid")?;
+     let quality = str_of(o, "quality").unwrap_or_else(|| requested.to_string());
+     let raw = str_of(o, "format").unwrap_or_default();
+@@ -561,7 +562,12 @@ impl Streams {
+             let retry_after = res.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(str::to_string);
+             let body = res.text().await.unwrap_or_default();
+             match parse_play(status, retry_after.as_deref(), &body, quality) {
+-                PlayReply::Grant(g) => return Ok(self.granted(track_id, quality, choice, g)),
++                PlayReply::Grant(mut g) => {
++                    if g.url.starts_with('/') {
++                        g.url = format!("{}{}", root.trim_end_matches('/'), g.url);
++                    }
++                    return Ok(self.granted(track_id, quality, choice, g));
++                }
+                 PlayReply::Unavailable => {
+                     self.unavailable.lock().unwrap().insert(key.to_string(), now_ms() + UNAVAILABLE_MS);
+                     return Err(no_stream(404));
+@@ -699,6 +705,31 @@ impl Streams {
+         self.cache.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+     }
+ 
++    /// Marks the current grant as failed (so the next resolve passes `failed=<rid>` and the
++    /// API can offer another source) and drops cached/unavailable state for retries.
++    pub(crate) fn mark_download_failed(&self, track_id: &str) {
++        let note = self.plays.lock().unwrap().get_mut(track_id).and_then(|p| p.settle(false, true, now_ms()));
++        if let Some(n) = note {
++            self.send_report(n);
++        }
++        let prefix = format!("{track_id}|");
++        self.unavailable.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
++        self.forget_inner(track_id);
++    }
++
++    pub(crate) fn has_failed_source(&self, track_id: &str) -> bool {
++        self.plays.lock().unwrap().get(track_id).is_some_and(|p| p.failed.is_some())
++    }
++
++    /// Clears the excluded-source state so the original source can be granted again.
++    pub(crate) fn reset_failed_source(&self, track_id: &str) {
++        let prefix = format!("{track_id}|");
++        self.unavailable.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
++        self.plays.lock().unwrap().remove(track_id);
++        self.strikes.lock().unwrap().remove(track_id);
++        self.forget_inner(track_id);
++    }
++
+     pub fn forget_quality(&self, track_id: &str, quality: &str) {
+         self.cache.lock().unwrap().remove(&key_of(track_id, quality, self.effective(track_id, quality)));
+     }
+@@ -932,6 +963,8 @@ pub(crate) mod tests {
+         assert_eq!((g.url.as_str(), g.rid.as_str(), g.exp, g.lossless, g.format.as_str(), g.source.as_str()), ("https://vega.monochrome.st/a/tk", "r9", 1900000000, true, "flac", "x"));
+         let PlayReply::Grant(g) = parse_play(200, None, r#"{"url":"https://r2/x","rid":"a","format":"aac","bitrate":256000}"#, "high") else { panic!() };
+         assert_eq!((g.lossless, g.format.as_str(), g.bitrate, g.exp), (false, "aac", Some(256), 0));
++        let PlayReply::Grant(g) = parse_play(200, None, r#"{"url":"/a/relative","rid":"b","lossless":true,"format":"flac"}"#, "lossless") else { panic!() };
++        assert_eq!((g.url.as_str(), g.lossless), ("/a/relative", true));
+         assert_eq!(parse_play(200, None, r#"{"rid":"a"}"#, "high"), PlayReply::Failed(200));
+         assert_eq!(parse_play(404, None, r#"{"error":"NOT_AVAILABLE"}"#, "high"), PlayReply::Unavailable);
+         assert_eq!(parse_play(401, None, r#"{"error":"SESSION_REQUIRED"}"#, "high"), PlayReply::SessionRequired);
+diff --git a/ios/Monochrome/UI/Screens/LibraryScreen.swift b/ios/Monochrome/UI/Screens/LibraryScreen.swift
+index a71e1a3..70e1006 100644
+--- a/ios/Monochrome/UI/Screens/LibraryScreen.swift
++++ b/ios/Monochrome/UI/Screens/LibraryScreen.swift
+@@ -282,6 +282,10 @@ private struct DownloadsPage: View {
+         let done = downloads.done.map(\.track)
+         let pending = downloads.pending
+         let failed = pending.filter { if case .failed = $0.state { true } else { false } }
++        let active = pending.contains { $0.state == .queued || $0.state == .running }
++        let heading = failed.isEmpty
++            ? String(localized: "Downloading")
++            : active ? String(localized: "Downloading · \(failed.count) failed") : String(localized: "\(failed.count) failed")
+         ScrollView {
+             LazyVStack(alignment: .leading, spacing: 0) {
+                 storage(count: done.count)
+@@ -317,7 +321,7 @@ private struct DownloadsPage: View {
+                 }
+                 if !pending.isEmpty {
+                     HStack {
+-                        Text(failed.isEmpty ? "Downloading" : "Downloading · \(failed.count) failed").mono(.titleMedium).foregroundStyle(Mono.muted)
++                        Text(heading).mono(.titleMedium).foregroundStyle(Mono.muted)
+                         Spacer()
+                         if !failed.isEmpty {
+                             Button("Retry") { downloads.retry(failed.map(\.id)) }
+@@ -329,7 +333,20 @@ private struct DownloadsPage: View {
+                     }
+                     .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
+                     ForEach(pending) { e in
+-                        TrackRow(track: e.track) {}
++                        if case .failed(let message) = e.state {
++                            VStack(alignment: .leading, spacing: 0) {
++                                TrackRow(track: e.track) {}
++                                Text(message)
++                                    .mono(.bodySmall)
++                                    .foregroundStyle(Mono.error)
++                                    .padding(.leading, 80)
++                                    .padding(.trailing, 20)
++                                    .padding(.bottom, 8)
++                                    .fixedSize(horizontal: false, vertical: true)
++                            }
++                        } else {
++                            TrackRow(track: e.track) {}
++                        }
+                     }
+                 }
+                 if !done.isEmpty {
+-- 
+2.42.0.windows.2
+

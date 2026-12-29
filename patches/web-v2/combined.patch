@@ -1,0 +1,3305 @@
+diff --git a/package.json b/package.json
+index 44b6c07..2823b6e 100644
+--- a/package.json
++++ b/package.json
+@@ -11,7 +11,8 @@
+         "format": "prettier --write src",
+         "test": "vitest run",
+         "i18n:check": "node scripts/i18n-check.mjs",
+-        "build:segue": "sh \"${SEGUE_DIR:-../segue}/build-wasm.sh\" && cp \"${SEGUE_DIR:-../segue}/dist/segue.wasm\" src/engine/automix/segue.wasm"
++        "build:segue": "sh \"${SEGUE_DIR:-../segue}/build-wasm.sh\" && cp \"${SEGUE_DIR:-../segue}/dist/segue.wasm\" src/engine/automix/segue.wasm",
++        "build:tauri": "tsc -b && vite build"
+     },
+     "dependencies": {
+         "@base-ui/react": "^1.9.0",
+diff --git a/src/app/mounts.tsx b/src/app/mounts.tsx
+index b595eb0..e33370c 100644
+--- a/src/app/mounts.tsx
++++ b/src/app/mounts.tsx
+@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
+ import { attachDesktopLog, attachDesktopTray, attachDiscordPresence } from '@/engine/desktop';
+ import { registerChallengeSolver } from '@/engine/api/session';
+ import { attachListeningTracker } from '@/engine/listening/tracker';
++import { attachLocalFilesToQueue } from '@/engine/local/playlists';
+ import { initOffline } from '@/engine/offline/library';
+ import { createPlaybackController, createPlaybackEvents } from '@/engine/playback/adapters';
+ import { getPlayer } from '@/engine/playback/player';
+@@ -126,6 +127,7 @@ const usePlaybackEngine = () => {
+             attachDesktopTray(),
+             attachDesktopLog(player),
+             attachOfflinePlaylistSync(),
++            attachLocalFilesToQueue(player),
+             installShortcuts(shortcutActions),
+         ];
+         void useAuth.getState().refresh();
+diff --git a/src/app/routes.tsx b/src/app/routes.tsx
+index e7e67c0..bb806e3 100644
+--- a/src/app/routes.tsx
++++ b/src/app/routes.tsx
+@@ -11,6 +11,7 @@ import styles from './routes.module.css';
+ const Home = lazy(() => import('@/features/home'));
+ const Search = lazy(() => import('@/features/search'));
+ const Album = lazy(() => import('@/features/album'));
++const LocalAlbum = lazy(() => import('@/features/local-album'));
+ const Artist = lazy(() => import('@/features/artist'));
+ const Playlist = lazy(() => import('@/features/playlist'));
+ const UserPlaylist = lazy(() => import('@/features/userplaylist'));
+@@ -68,6 +69,7 @@ export function AppRoutes() {
+                         <Route path="/search/:query" component={Search} />
+                         <Route path="/album/:id" component={Album} />
+                         <Route path="/album/:provider/:id" component={Album} />
++                        <Route path="/local-album/:id" component={LocalAlbum} />
+                         <Route path="/artist/:id" component={Artist} />
+                         <Route path="/artist/:provider/:id" component={Artist} />
+                         <Route path="/playlist/:id" component={Playlist} />
+diff --git a/src/engine/api/listen-source.test.ts b/src/engine/api/listen-source.test.ts
+index cf3e905..cfa7acd 100644
+--- a/src/engine/api/listen-source.test.ts
++++ b/src/engine/api/listen-source.test.ts
+@@ -1,6 +1,6 @@
+ import { afterEach, describe, expect, test, vi } from 'vitest';
+ import { openAlternate, openListen } from '../downloads/source';
+-import { fetchListen, playUrl, requestPlay } from './listen-source';
++import { fetchListen, PLAY_TIMEOUT_MS, playUrl, requestPlay } from './listen-source';
+ 
+ const ID = '158277974031556608';
+ 
+@@ -98,6 +98,18 @@ describe('requestPlay', () => {
+         expect((await requestPlay(ID, 'HIGH')).rid).toBe('r1');
+         expect(asked).toHaveLength(2);
+     });
++
++    test('times out a play request that never answers', async () => {
++        vi.useFakeTimers();
++        const hang = (init?: RequestInit) =>
++            new Promise<Response>((_resolve, reject) =>
++                init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
++            );
++        serve([hang, play(2)]);
++        const pending = requestPlay(ID, 'HIGH');
++        await vi.advanceTimersByTimeAsync(PLAY_TIMEOUT_MS + 1_000);
++        expect((await pending).rid).toBe('r2');
++    });
+ });
+ 
+ describe('fetchListen', () => {
+diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
+index e1a191b..447ddd9 100644
+--- a/src/engine/api/listen-source.ts
++++ b/src/engine/api/listen-source.ts
+@@ -10,6 +10,7 @@ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from
+ const MAX_ATTEMPTS = 3;
+ const RATE_LIMIT_WAITS = 6;
+ const NETWORK_RETRIES = 2;
++export const PLAY_TIMEOUT_MS = 6_000;
+ 
+ export const PLAY_ROOT = `${API_ROOT}/v2/play`;
+ const REPORT_ROOT = `${API_ROOT}/v2/report`;
+@@ -63,6 +64,27 @@ const renewSession = async (url: string): Promise<void> => {
+     await ensurePlaybackSession(true);
+ };
+ 
++export const requestListen = async (
++    url: string,
++    signal: AbortSignal | undefined,
++    timeoutMs: number
++): Promise<Response> => {
++    if (!timeoutMs) return fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
++    const timer = new AbortController();
++    const id = setTimeout(() => timer.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
++    try {
++        return await fetch(url, {
++            cache: 'no-store',
++            signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
++        });
++    } catch (error) {
++        if (timer.signal.aborted && !signal?.aborted) throw timer.signal.reason;
++        throw error;
++    } finally {
++        clearTimeout(id);
++    }
++};
++
+ const servedQuality = (reply: PlayReply, requested: Quality): Quality => {
+     if (reply.lossless === true || reply.quality === 'lossless') return 'LOSSLESS';
+     if (reply.quality === 'low') return 'LOW';
+@@ -83,10 +105,7 @@ export const requestPlay = async (
+     for (;;) {
+         let response: Response;
+         try {
+-            response = await fetch(withPlaybackSession(sourceUrl), {
+-                cache: 'no-store',
+-                ...(signal ? { signal } : {}),
+-            });
++            response = await requestListen(withPlaybackSession(sourceUrl), signal, PLAY_TIMEOUT_MS);
+         } catch (error) {
+             if (signal?.aborted || isAbortError(error) || network >= NETWORK_RETRIES) throw error;
+             network += 1;
+@@ -160,27 +179,6 @@ interface FetchListenOptions extends RequestOptions {
+     timeoutMs?: number;
+ }
+ 
+-export const requestListen = async (
+-    url: string,
+-    signal: AbortSignal | undefined,
+-    timeoutMs: number
+-): Promise<Response> => {
+-    if (!timeoutMs) return fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
+-    const timer = new AbortController();
+-    const id = setTimeout(() => timer.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
+-    try {
+-        return await fetch(url, {
+-            cache: 'no-store',
+-            signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
+-        });
+-    } catch (error) {
+-        if (timer.signal.aborted && !signal?.aborted) throw timer.signal.reason;
+-        throw error;
+-    } finally {
+-        clearTimeout(id);
+-    }
+-};
+-
+ export const fetchListen = async (
+     id: string,
+     quality: Quality,
+diff --git a/src/engine/api/probe.ts b/src/engine/api/probe.ts
+index 71c0801..5390f29 100644
+--- a/src/engine/api/probe.ts
++++ b/src/engine/api/probe.ts
+@@ -5,6 +5,7 @@ type HeadInfo = Pick<StreamProbe, 'codec' | 'lossless'> &
+     Partial<Pick<StreamProbe, 'sampleRateHz' | 'channels' | 'bitDepth'>>;
+ 
+ const PROBE_BYTES = 42;
++const PROBE_TIMEOUT_MS = 5_000;
+ const cache = new Map<string, Promise<StreamProbe | null>>();
+ 
+ const parseHead = (bytes: Uint8Array): HeadInfo | null => {
+@@ -60,13 +61,19 @@ export const probeStream = (url: string, cacheKey = url): Promise<StreamProbe |
+     const cached = cache.get(cacheKey);
+     if (cached) return cached;
+     const request = (async () => {
++        const ranged = /^https?:/.test(url);
++        const controller = ranged ? new AbortController() : null;
++        const timer = controller ? setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS) : undefined;
+         try {
+-            const ranged = /^https?:/.test(url);
+-            const response = await fetch(url, ranged ? { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` } } : {});
++            const response = await fetch(url, {
++                ...(ranged ? { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` }, signal: controller!.signal } : {}),
++            });
+             if (!response.ok) return null;
+             return parseStreamHead(await readHead(response), ranged ? response.headers : undefined);
+         } catch {
+             return null;
++        } finally {
++            if (timer !== undefined) clearTimeout(timer);
+         }
+     })();
+     cache.set(cacheKey, request);
+diff --git a/src/engine/api/session.ts b/src/engine/api/session.ts
+index 4469a22..53018c8 100644
+--- a/src/engine/api/session.ts
++++ b/src/engine/api/session.ts
+@@ -9,6 +9,18 @@ const STORAGE_KEY = 'playback-session';
+ const RENEW_MARGIN_SECS = 30 * 60;
+ const EMPTY_SESSION_GRACE_SECS = 600;
+ const FAILURE_COOLDOWN_MS = 30_000;
++const SESSION_TIMEOUT_MS = 10_000;
++const PROBE_TIMEOUT_MS = 5_000;
++
++const fetchTimed = async (input: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
++    const controller = new AbortController();
++    const timer = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
++    try {
++        return await fetch(input, { ...init, signal: controller.signal });
++    } finally {
++        clearTimeout(timer);
++    }
++};
+ 
+ interface PlaybackSession {
+     session: string;
+@@ -44,11 +56,15 @@ const ACCESS_KEY: string = import.meta.env.VITE_PLAYBACK_KEY ?? '';
+ 
+ const createSession = async (solve: ChallengeSolver | null): Promise<PlaybackSession> => {
+     const body = ACCESS_KEY || !solve ? { key: ACCESS_KEY } : { token: await solve(TURNSTILE_SITE_KEY) };
+-    const response = await fetch(SESSION_ENDPOINT, {
+-        method: 'POST',
+-        headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify(body),
+-    });
++    const response = await fetchTimed(
++        SESSION_ENDPOINT,
++        {
++            method: 'POST',
++            headers: { 'Content-Type': 'application/json' },
++            body: JSON.stringify(body),
++        },
++        SESSION_TIMEOUT_MS
++    );
+     if (!response.ok) throw new Error(`session request failed: ${response.status}`);
+     const data = (await response.json()) as { session?: unknown; expires?: unknown };
+     const session = String(data.session || '');
+@@ -100,7 +116,7 @@ export type SessionProblem = 'rejected' | 'limited';
+ export const playbackSessionProblem = async (url: string): Promise<SessionProblem | null> => {
+     try {
+         if (!isProtected(new URL(url))) return null;
+-        const response = await fetch(url, { headers: { Range: 'bytes=0-0' } });
++        const response = await fetchTimed(url, { headers: { Range: 'bytes=0-0' } }, PROBE_TIMEOUT_MS);
+         if (response.status === 401) return 'rejected';
+         if (response.status === 429) return 'limited';
+         return null;
+diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
+new file mode 100644
+index 0000000..2511fe8
+--- /dev/null
++++ b/src/engine/desktop/localSync.ts
+@@ -0,0 +1,31 @@
++export interface LocalSyncStatus {
++    folder: string | null;
++    url: string | null;
++    token: string;
++    scanning: boolean;
++    trackCount: number;
++    albumCount: number;
++    error: string | null;
++}
++
++type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
++
++const tauri = (): Invoke | null =>
++    (window as { __TAURI_INTERNALS__?: { invoke?: Invoke } }).__TAURI_INTERNALS__?.invoke ?? null;
++
++export const localSyncSupported = (): boolean => tauri() !== null;
++
++const call = async (cmd: string): Promise<LocalSyncStatus | null> => {
++    const invoke = tauri();
++    if (!invoke) return null;
++    try {
++        return (await invoke(cmd)) as LocalSyncStatus;
++    } catch {
++        return null;
++    }
++};
++
++export const localSyncStatus = (): Promise<LocalSyncStatus | null> => call('local_sync_status');
++export const localSyncChooseFolder = (): Promise<LocalSyncStatus | null> => call('local_sync_choose_folder');
++export const localSyncRescan = (): Promise<LocalSyncStatus | null> => call('local_sync_rescan');
++export const localSyncClear = (): Promise<LocalSyncStatus | null> => call('local_sync_clear');
+diff --git a/src/engine/import/csv-import.ts b/src/engine/import/csv-import.ts
+index d4cb044..ab64ca2 100644
+--- a/src/engine/import/csv-import.ts
++++ b/src/engine/import/csv-import.ts
+@@ -2,7 +2,7 @@ import type { Album, Artist, Track } from '../types';
+ import { i18n } from '@/i18n';
+ import type { MessageKey } from '@/i18n/keys';
+ import { readCsvDocument, type CsvFormat, type CsvItem } from './csv';
+-import { baseTitle, findBestMatch, isIsrcMatch } from './match';
++import { baseTitle, findBestMatch, findLocalTrackMatch, isIsrcMatch } from './match';
+ import { patientSearch, resolveAll, type Resolved } from './resolve';
+ import { catalogImportSearch, type ImportSearch } from './search';
+ import type { ImportOptions, MissingItem, ProgressHandler } from './types';
+@@ -33,17 +33,18 @@ type Match = { type: 'track'; item: Track } | { type: 'album'; item: Album } | {
+ export type TrackQuery = Pick<CsvItem, 'title' | 'artist' | 'album' | 'isrc' | 'explicit'>;
+ 
+ const findTrack = async (item: TrackQuery, search: ImportSearch, options: CsvOptions): Promise<Track | null> => {
++    const matchOptions = { strictArtistMatch: options.strictArtistMatch, strictAlbumMatch: options.strictAlbumMatch };
++    const query = { title: item.title, artist: item.artist, album: item.album, isrc: item.isrc, explicit: item.explicit };
++    // Check the scanned local folder first: local matches work offline and skip catalog lookups.
++    const local = options.localTracks?.length ? findLocalTrackMatch(options.localTracks, query, matchOptions) : null;
++    if (local) return local;
++
+     if (!item.title || !item.artist) {
+         if (!item.isrc) return null;
+         const hits = await search.tracks(item.isrc, options.signal);
+         return hits.find((track) => isIsrcMatch(track.isrc, item.isrc)) ?? null;
+     }
+-    const match = (candidates: readonly Track[]) =>
+-        findBestMatch(
+-            candidates,
+-            { title: item.title, artist: item.artist, album: item.album, isrc: item.isrc, explicit: item.explicit },
+-            { strictArtistMatch: options.strictArtistMatch, strictAlbumMatch: options.strictAlbumMatch }
+-        );
++    const match = (candidates: readonly Track[]) => findBestMatch(candidates, query, matchOptions);
+     const exact = match(await search.tracks(`"${item.title}" ${item.artist}`, options.signal));
+     const shorter = baseTitle(item.title);
+     if (exact || shorter === item.title) return exact;
+@@ -77,7 +78,9 @@ const findItem = async (item: CsvItem, search: ImportSearch, options: CsvOptions
+ };
+ 
+ const addMatch = (result: CsvImportResult, { favorite, playlistName }: CsvItem, match: Match): void => {
+-    if (favorite) result.favorites[match.type].add(match.item.id);
++    // Local files live outside the account library, so don't add them to favorites.
++    const localTrack = match.type === 'track' && match.item.source.type === 'local';
++    if (favorite && !localTrack) result.favorites[match.type].add(match.item.id);
+     if (match.type === 'album') result.albums.push(match.item);
+     else if (match.type === 'artist') result.artists.push(match.item);
+     else {
+diff --git a/src/engine/import/import.test.ts b/src/engine/import/import.test.ts
+index b5a75f7..c11a09c 100644
+--- a/src/engine/import/import.test.ts
++++ b/src/engine/import/import.test.ts
+@@ -7,7 +7,7 @@ import { readCsvDocument } from './csv';
+ import { importCsv, isLibraryImport } from './csv-import';
+ import { parseJspf, parseM3u, parseXmlPlaylist, parseXspf } from './formats';
+ import { importToLibrary, importToLiked } from './library';
+-import { findBestMatch, stringSimilarity } from './match';
++import { findBestMatch, findLocalTrackMatch, stringSimilarity } from './match';
+ import { missingTracksCsv, missingTracksFilename, missingTracksText } from './missing';
+ import { importPlaylistFile } from './playlist';
+ import type { ImportSearch } from './search';
+@@ -88,6 +88,93 @@ describe('matching', () => {
+     });
+ });
+ 
++const localTrack = (
++    path: string,
++    title: string,
++    artist: string,
++    album: string,
++    extra: Partial<Track> = {}
++): Track => ({
++    ...track(`local-${path}`, title, artist),
++    album: { id: '', title: album, cover: 'blob:cover', releaseDate: null, label: null, copyright: null },
++    source: { type: 'local', audioUrl: 'blob:audio', localPath: path, folder: '', albumTagged: album !== 'Unknown Album' },
++    ...extra,
++});
++
++describe('local file matching', () => {
++    test('findLocalTrackMatch matches title, artist, album and ISRC', () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation', {
++            isrc: 'USUM70742393',
++        });
++        expect(findLocalTrackMatch([local], { title: 'Flashing Lights', artist: 'Kanye West', album: 'Graduation' })).toBe(
++            local
++        );
++        expect(findLocalTrackMatch([local], { title: 'Other', artist: 'Nobody', isrc: 'USUM70742393' })).toBe(local);
++        expect(findLocalTrackMatch([local], { title: 'Flashing Lights', artist: 'Someone Else' })).toBeNull();
++        expect(
++            findLocalTrackMatch(
++                [local],
++                { title: 'Flashing Lights', artist: 'Kanye West', album: 'Other Album' },
++                { strictArtistMatch: true, strictAlbumMatch: true }
++            )
++        ).toBeNull();
++    });
++
++    test('findLocalTrackMatch falls back to a title match for untagged files', () => {
++        const untagged = localTrack('untagged.mp3', 'Untagged Song', 'Unknown Artist', 'Unknown Album', {
++            artists: [{ id: '', name: 'Unknown Artist' }],
++        });
++        expect(findLocalTrackMatch([untagged], { title: 'Untagged Song', artist: 'Some Artist', album: 'Some Album' })).toBe(
++            untagged
++        );
++        expect(findLocalTrackMatch([untagged], { title: 'Other Song', artist: 'Some Artist' })).toBeNull();
++    });
++
++    test('importCsv resolves rows against local files before searching the catalog', async () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation');
++        const remote = track('remote-1', 'Streaming Song', 'API Artist');
++        const search = fakeSearch([remote]);
++        const result = await importCsv(
++            'Track Name,Artist Name(s),Album,Playlist Name\n' +
++                '"Flashing Lights","Kanye West","Graduation","Mix"\n' +
++                '"Streaming Song","API Artist","API Album","Mix"',
++            { search, retryDelayMs: 0, strictArtistMatch: true, localTracks: [local] }
++        );
++        expect(result.tracks.map((item) => item.id)).toEqual([local.id, remote.id]);
++        expect(result.playlists.get('Mix')?.map((item) => item.id)).toEqual([local.id, remote.id]);
++        expect(search.queries).toEqual(['"Streaming Song" API Artist']);
++        expect(result.missingItems).toEqual([]);
++    });
++
++    test('importCsv matches untagged local files without calling the catalog', async () => {
++        const untagged = localTrack('untagged.mp3', 'Untagged Song', 'Unknown Artist', 'Unknown Album');
++        const search = fakeSearch([]);
++        const result = await importCsv('Track Name,Artist,Album,Playlist Name\nUntagged Song,Some Artist,Some Album,Mix', {
++            search,
++            retryDelayMs: 0,
++            strictArtistMatch: true,
++            localTracks: [untagged],
++        });
++        expect(result.tracks.map((item) => item.id)).toEqual([untagged.id]);
++        expect(search.queries).toEqual([]);
++    });
++
++    test('importCsv keeps local matches out of favorites in library imports', async () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation');
++        const remote = track('remote-1', 'Stronger', 'Kanye West');
++        const search = fakeSearch([remote]);
++        const result = await importCsv(
++            'Type,Track Name,Artist,Album,Playlist Name\n' +
++                'Favorite Track,Flashing Lights,Kanye West,Graduation,Mix A\n' +
++                'Favorite Track,Stronger,Kanye West,Graduation,Mix B',
++            { search, retryDelayMs: 0, strictArtistMatch: true, localTracks: [local] }
++        );
++        expect(result.playlists.get('Mix A')?.map((item) => item.id)).toEqual([local.id]);
++        expect(result.playlists.get('Mix B')?.map((item) => item.id)).toEqual(['remote-1']);
++        expect([...result.favorites.track]).toEqual(['remote-1']);
++    });
++});
++
+ describe('CSV', () => {
+     test('maps headers, detects format and item types', () => {
+         const doc = readCsvDocument(
+diff --git a/src/engine/import/match.ts b/src/engine/import/match.ts
+index 1f61a86..cc42127 100644
+--- a/src/engine/import/match.ts
++++ b/src/engine/import/match.ts
+@@ -114,3 +114,45 @@ export const findBestMatch = (
+     }
+     return best && best.score >= MIN_SCORE ? best.track : null;
+ };
++
++const UNKNOWN_ALBUM = /^unknown album$/i;
++
++/**
++ * Match a CSV/import row against the scanned local files. Uses the regular
++ * matcher first, then falls back to an exact title match for untagged files
++ * whose artist tag is only "Unknown Artist".
++ */
++export const findLocalTrackMatch = (
++    candidates: readonly Track[],
++    query: MatchQuery,
++    options: MatchOptions = {}
++): Track | null => {
++    if (!candidates.length) return null;
++    const match = findBestMatch(candidates, query, options);
++    if (match) return match;
++    if (!query.title) return null;
++
++    const wantedTitle = normalizeForMatch(query.title);
++    if (!wantedTitle) return null;
++    const eligible = candidates.filter((track) => {
++        if (normalizeForMatch(track.title) !== wantedTitle) return false;
++        if (hasUnwantedVersion(track.title, query.title)) return false;
++
++        const names = artistNames(track);
++        const artistLabel = names.join(' ').trim().toLowerCase();
++        const unknownArtist = names.length === 0 || artistLabel === 'unknown artist';
++        if (!unknownArtist && query.artist) {
++            const artistMatches = splitArtists(query.artist).some((target) =>
++                names.some((name) => stringSimilarity(name, target) >= MIN_ARTIST)
++            );
++            if (!artistMatches) return false;
++        }
++
++        if (options.strictAlbumMatch && query.album) {
++            const album = track.album?.title?.trim() ?? '';
++            if (album && !UNKNOWN_ALBUM.test(album) && stringSimilarity(album, query.album) < MIN_ALBUM) return false;
++        }
++        return true;
++    });
++    return preferExplicit(eligible, query.explicit)[0] ?? null;
++};
+diff --git a/src/engine/import/types.ts b/src/engine/import/types.ts
+index 7c87875..54140e9 100644
+--- a/src/engine/import/types.ts
++++ b/src/engine/import/types.ts
+@@ -1,3 +1,5 @@
++import type { Track } from '../types';
++
+ export interface ImportProgress {
+     current: number;
+     total: number;
+@@ -26,4 +28,6 @@ export interface ImportOptions {
+     retryDelayMs?: number;
+     strictArtistMatch?: boolean;
+     strictAlbumMatch?: boolean;
++    /** Scanned local files to check before searching the online catalog. */
++    localTracks?: readonly Track[];
+ }
+diff --git a/src/engine/local/albums.test.ts b/src/engine/local/albums.test.ts
+new file mode 100644
+index 0000000..826f9f7
+--- /dev/null
++++ b/src/engine/local/albums.test.ts
+@@ -0,0 +1,166 @@
++import { describe, expect, test } from 'vitest';
++import type { Track } from '@/engine/types';
++import {
++    LOCAL_ALBUM_ID_PREFIX,
++    compareLocalAlbumTracks,
++    groupLocalAlbums,
++    localAlbumPath,
++} from './albums';
++
++interface TrackOverrides {
++    id?: string;
++    title?: string;
++    artist?: string;
++    album?: string;
++    albumArtist?: string | null;
++    folder?: string;
++    albumTagged?: boolean;
++    trackNumber?: number;
++    discNumber?: number;
++    cover?: string | null;
++    releaseDate?: string | null;
++}
++
++const makeTrack = ({
++    id = 'local-0-track.flac',
++    title = 'Track',
++    artist = 'Artist',
++    album = 'Album',
++    albumArtist = null,
++    folder = '',
++    albumTagged = true,
++    trackNumber = 0,
++    discNumber = 0,
++    cover = null,
++    releaseDate = null,
++}: TrackOverrides = {}): Track => ({
++    kind: 'track',
++    id,
++    title,
++    version: null,
++    duration: 180,
++    explicit: false,
++    isrc: null,
++    artist: { id: '', name: artist },
++    artists: [{ id: '', name: artist }],
++    album: {
++        id: '',
++        title: album,
++        cover,
++        releaseDate,
++        label: null,
++        copyright: null,
++    },
++    trackNumber,
++    discNumber,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: {
++        type: 'local',
++        audioUrl: `blob:${id}`,
++        albumArtist,
++        folder,
++        albumTagged,
++    },
++});
++
++describe('local albums', () => {
++    test('groups by album artist and album title', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({
++                id: 'a',
++                title: 'Second',
++                album: 'Record',
++                albumArtist: 'The Band',
++                trackNumber: 2,
++                cover: 'blob:cover-a',
++                releaseDate: '2024-05-01',
++            }),
++            makeTrack({
++                id: 'b',
++                title: 'First',
++                album: 'Record',
++                albumArtist: 'The Band',
++                trackNumber: 1,
++                cover: 'blob:cover-b',
++                releaseDate: '2024-05-01',
++            }),
++            makeTrack({
++                id: 'c',
++                title: 'Other Song',
++                artist: 'Another Artist',
++                album: 'Different Record',
++                albumArtist: 'Another Artist',
++                trackNumber: 1,
++            }),
++        ]);
++
++        expect(albums).toHaveLength(2);
++        const record = albums.find((album) => album.title === 'Record');
++        expect(record).toBeTruthy();
++        expect(record?.artist.name).toBe('The Band');
++        expect(record?.tracks.map((track) => track.title)).toEqual(['First', 'Second']);
++        expect(record?.cover).toBe('blob:cover-b');
++        expect(record?.releaseDate).toBe('2024-05-01');
++        expect(record?.id.startsWith(LOCAL_ALBUM_ID_PREFIX)).toBe(true);
++        expect(localAlbumPath(record?.id ?? '')).toBe(`/local-album/${record?.id}`);
++    });
++
++    test('album ids are stable and case-insensitive', () => {
++        const first = groupLocalAlbums([
++            makeTrack({ album: 'Record', albumArtist: 'The Band' }),
++        ])[0];
++        const second = groupLocalAlbums([
++            makeTrack({ id: 'other', album: '  record  ', albumArtist: 'the band' }),
++        ])[0];
++        expect(first?.id).toBe(second?.id);
++    });
++
++    test('groups various-artists tracks under ALBUMARTIST', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({ id: 'a', artist: 'Singer One', album: 'Compilation', albumArtist: 'Various Artists' }),
++            makeTrack({ id: 'b', artist: 'Singer Two', album: 'Compilation', albumArtist: 'Various Artists' }),
++        ]);
++        expect(albums).toHaveLength(1);
++        expect(albums[0]?.artist.name).toBe('Various Artists');
++        expect(albums[0]?.tracks).toHaveLength(2);
++    });
++
++    test('falls back to folder name when album tag is missing', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({
++                id: 'a',
++                album: 'Unknown Album',
++                albumTagged: false,
++                folder: 'Artist/My Folder Album',
++            }),
++            makeTrack({
++                id: 'b',
++                album: 'Unknown Album',
++                albumTagged: false,
++                folder: 'Artist/My Folder Album',
++                trackNumber: 2,
++            }),
++        ]);
++        expect(albums).toHaveLength(1);
++        expect(albums[0]?.title).toBe('My Folder Album');
++        expect(albums[0]?.tracks).toHaveLength(2);
++    });
++
++    test('sorts multi-disc albums by disc then track number', () => {
++        const tracks = [
++            makeTrack({ id: 'd2t1', discNumber: 2, trackNumber: 1, album: 'Double' }),
++            makeTrack({ id: 'd1t2', discNumber: 1, trackNumber: 2, album: 'Double' }),
++            makeTrack({ id: 'd1t1', discNumber: 1, trackNumber: 1, album: 'Double' }),
++        ];
++        expect([...tracks].sort(compareLocalAlbumTracks).map((track) => track.id)).toEqual([
++            'd1t1',
++            'd1t2',
++            'd2t1',
++        ]);
++        const albums = groupLocalAlbums(tracks);
++        expect(albums[0]?.tracks.map((track) => track.id)).toEqual(['d1t1', 'd1t2', 'd2t1']);
++    });
++});
+diff --git a/src/engine/local/albums.ts b/src/engine/local/albums.ts
+new file mode 100644
+index 0000000..d19cc63
+--- /dev/null
++++ b/src/engine/local/albums.ts
+@@ -0,0 +1,143 @@
++import type { ArtistRef, Track } from '@/engine/types';
++
++export const LOCAL_ALBUM_ID_PREFIX = 'local-album-';
++export const LOCAL_ALBUM_UNKNOWN_TITLE = 'Unknown Album';
++export const LOCAL_ALBUM_UNKNOWN_ARTIST = 'Unknown Artist';
++
++export interface LocalAlbum {
++    id: string;
++    title: string;
++    artist: ArtistRef;
++    cover: string | null;
++    releaseDate: string | null;
++    tracks: Track[];
++}
++
++const textCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
++
++const compareText = (a: string | null | undefined, b: string | null | undefined): number =>
++    textCollator.compare(a ?? '', b ?? '');
++
++const normalizeKeyPart = (value: string | null | undefined): string =>
++    String(value ?? '')
++        .normalize('NFKC')
++        .trim()
++        .replace(/\s+/g, ' ')
++        .toLowerCase();
++
++const encodeAlbumKey = (key: string): string => {
++    const bytes = new TextEncoder().encode(key);
++    let binary = '';
++    for (const byte of bytes) binary += String.fromCharCode(byte);
++    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
++};
++
++const folderName = (folder: string | null | undefined): string =>
++    String(folder ?? '')
++        .replace(/\\/g, '/')
++        .split('/')
++        .filter(Boolean)
++        .at(-1) ?? '';
++
++const isUsableCover = (cover: string | null | undefined): cover is string => {
++    if (!cover) return false;
++    const value = cover.trim();
++    if (!value) return false;
++    if (value.endsWith('cover-placeholder.svg')) return false;
++    return !/(^|\/)appicon\.png$/i.test(value);
++};
++
++interface LocalAlbumInfo {
++    key: string;
++    id: string;
++    title: string;
++    artist: ArtistRef;
++}
++
++const resolveLocalAlbumInfo = (track: Track): LocalAlbumInfo | null => {
++    const { source } = track;
++    if (source.type !== 'local') return null;
++
++    const tagTitle = (track.album?.title ?? '').trim();
++    const hasTagTitle =
++        source.albumTagged !== false && Boolean(tagTitle) && tagTitle !== LOCAL_ALBUM_UNKNOWN_TITLE;
++    const title = hasTagTitle ? tagTitle : folderName(source.folder) || LOCAL_ALBUM_UNKNOWN_TITLE;
++
++    const tagAlbumArtist = (source.albumArtist ?? '').trim();
++    const primaryArtist = (track.artist?.name ?? track.artists[0]?.name ?? '').trim();
++    const artistName =
++        tagAlbumArtist && tagAlbumArtist !== LOCAL_ALBUM_UNKNOWN_ARTIST
++            ? tagAlbumArtist
++            : primaryArtist || LOCAL_ALBUM_UNKNOWN_ARTIST;
++
++    const key = `${normalizeKeyPart(artistName)}\u0000${normalizeKeyPart(title)}`;
++    return {
++        key,
++        id: `${LOCAL_ALBUM_ID_PREFIX}${encodeAlbumKey(key)}`,
++        title,
++        artist: { id: '', name: artistName },
++    };
++};
++
++const discNumber = (track: Track): number => (track.discNumber > 0 ? track.discNumber : 1);
++const trackNumber = (track: Track): number =>
++    track.trackNumber > 0 ? track.trackNumber : Number.MAX_SAFE_INTEGER;
++
++export const compareLocalAlbumTracks = (a: Track, b: Track): number => {
++    const discDiff = discNumber(a) - discNumber(b);
++    if (discDiff) return discDiff;
++
++    const trackDiff = trackNumber(a) - trackNumber(b);
++    if (trackDiff) return trackDiff;
++
++    const titleDiff = compareText(a.title, b.title);
++    if (titleDiff) return titleDiff;
++
++    return compareText(a.id, b.id);
++};
++
++const compareLocalAlbums = (a: LocalAlbum, b: LocalAlbum): number => {
++    const artistDiff = compareText(a.artist.name, b.artist.name);
++    if (artistDiff) return artistDiff;
++    return compareText(a.title, b.title);
++};
++
++/**
++ * Group local tracks into albums by ALBUMARTIST + ALBUM tags, falling back to
++ * the parent folder name for untagged files.
++ */
++export function groupLocalAlbums(tracks: readonly Track[]): LocalAlbum[] {
++    const groups = new Map<string, LocalAlbum>();
++
++    for (const track of tracks) {
++        const info = resolveLocalAlbumInfo(track);
++        if (!info) continue;
++
++        let album = groups.get(info.key);
++        if (!album) {
++            album = {
++                id: info.id,
++                title: info.title,
++                artist: info.artist,
++                cover: null,
++                releaseDate: null,
++                tracks: [],
++            };
++            groups.set(info.key, album);
++        }
++        album.tracks.push(track);
++    }
++
++    const albums = [...groups.values()];
++    for (const album of albums) {
++        album.tracks.sort(compareLocalAlbumTracks);
++        album.cover = album.tracks.find((track) => isUsableCover(track.album?.cover))?.album?.cover ?? null;
++        album.releaseDate =
++            album.tracks.find((track) => Boolean(track.album?.releaseDate))?.album?.releaseDate ?? null;
++    }
++
++    albums.sort(compareLocalAlbums);
++    return albums;
++}
++
++export const localAlbumPath = (id: string): string => `/local-album/${encodeURIComponent(id)}`;
+diff --git a/src/engine/local/hydrate.test.ts b/src/engine/local/hydrate.test.ts
+new file mode 100644
+index 0000000..27a5c95
+--- /dev/null
++++ b/src/engine/local/hydrate.test.ts
+@@ -0,0 +1,205 @@
++import { describe, expect, test } from 'vitest';
++import { createEntry, type QueueSnapshot } from '@/engine/playback/queue-model';
++import { decodeTrack, encodeTrack } from '@/engine/storage/wire';
++import type { Track } from '@/engine/types';
++import { hydrateLocalQueue, hydrateLocalTracks, localPathOf } from './hydrate';
++
++const catalogTrack = (id = 'cat-1'): Track => ({
++    kind: 'track',
++    id,
++    title: 'Catalog Song',
++    version: null,
++    duration: 180,
++    explicit: false,
++    isrc: null,
++    artist: { id: 'a1', name: 'Artist' },
++    artists: [{ id: 'a1', name: 'Artist' }],
++    album: { id: 'al1', title: 'Album', cover: 'cover-id', releaseDate: null, label: null, copyright: null },
++    trackNumber: 1,
++    discNumber: 1,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: { type: 'catalog' },
++});
++
++const localTrack = (overrides: Partial<Track> = {}, source: Partial<Extract<Track['source'], { type: 'local' }>> = {}): Track => ({
++    kind: 'track',
++    id: 'local-Album/01 - Song.flac',
++    title: 'Song',
++    version: null,
++    duration: 201,
++    explicit: false,
++    isrc: null,
++    artist: { id: '', name: 'Artist' },
++    artists: [{ id: '', name: 'Artist' }],
++    album: { id: '', title: 'Album', cover: 'blob:cover', releaseDate: null, label: null, copyright: null },
++    trackNumber: 1,
++    discNumber: 1,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: {
++        type: 'local',
++        audioUrl: 'blob:audio',
++        localPath: 'Album/01 - Song.flac',
++        folder: 'Album',
++        albumArtist: 'Artist',
++        albumTagged: true,
++        ...source,
++    },
++    ...overrides,
++});
++
++const storedLocal = () =>
++    localTrack(
++        { album: { id: '', title: 'Album', cover: null, releaseDate: null, label: null, copyright: null } },
++        { audioUrl: '' }
++    );
++
++describe('local track hydration', () => {
++    test('localPathOf prefers the stored path and falls back to the id', () => {
++        expect(localPathOf(localTrack())).toBe('Album/01 - Song.flac');
++        const legacy = localTrack({}, { localPath: undefined });
++        expect(localPathOf(legacy)).toBe('Album/01 - Song.flac');
++        expect(localPathOf(catalogTrack())).toBe('');
++    });
++
++    test('replaces stored local tracks with live tracks (fresh audio URL, cover and probe)', () => {
++        const stored = storedLocal();
++        const probe = {
++            codec: 'flac' as const,
++            lossless: true,
++            sampleRateHz: 44100,
++            bitDepth: 16,
++            channels: 2,
++            bitrateKbps: null,
++            source: null,
++        };
++        const live = localTrack({}, { audioUrl: 'blob:fresh', probe });
++        const catalog = catalogTrack();
++
++        const [hydrated, untouched] = hydrateLocalTracks([stored, catalog], [live]);
++        expect(hydrated).toBe(live);
++        expect(hydrated?.source).toMatchObject({ type: 'local', audioUrl: 'blob:fresh' });
++        expect(hydrated?.album?.cover).toBe('blob:cover');
++        expect(untouched).toBe(catalog);
++    });
++
++    test('matches by id when the stored local track has no localPath', () => {
++        const stored = storedLocal();
++        stored.source = { type: 'local', audioUrl: '' };
++        const live = localTrack({}, { audioUrl: 'blob:fresh' });
++        expect(hydrateLocalTracks([stored], [live])[0]).toBe(live);
++    });
++
++    test('marks local tracks whose file is missing as unavailable and drops dead blob covers', () => {
++        const stored = storedLocal();
++        const other = localTrack({ id: 'local-Other/x.flac' }, { localPath: 'Other/x.flac' });
++        const [hydrated] = hydrateLocalTracks([stored], [other]);
++        expect(hydrated?.unavailable).toBe(true);
++        expect(hydrated?.source).toMatchObject({ type: 'local', audioUrl: '' });
++        expect(hydrated?.album?.cover).toBeNull();
++    });
++
++    test('returns the original tracks when there are no local entries', () => {
++        const tracks = [catalogTrack()];
++        expect(hydrateLocalTracks(tracks, [])).toEqual(tracks);
++    });
++});
++
++describe('local playback persistence (wire format)', () => {
++    test('stores the local locator but never blob audio/cover URLs', () => {
++        const live = localTrack();
++        const encoded = encodeTrack(live);
++        expect(encoded).toMatchObject({
++            id: live.id,
++            isLocal: true,
++            localPath: 'Album/01 - Song.flac',
++            folder: 'Album',
++            albumArtist: 'Artist',
++            albumTagged: true,
++            album: { cover: null },
++        });
++        expect(encoded.audioUrl).toBeUndefined();
++        expect(JSON.stringify(encoded)).not.toContain('blob:');
++
++        const decoded = decodeTrack(encoded);
++        expect(decoded.source).toMatchObject({
++            type: 'local',
++            audioUrl: '',
++            localPath: 'Album/01 - Song.flac',
++            folder: 'Album',
++            albumArtist: 'Artist',
++            albumTagged: true,
++        });
++        expect(decoded.id).toBe(live.id);
++    });
++
++    test('derives the local path from the id for legacy local entries', () => {
++        const decoded = decodeTrack({
++            id: 'local-Old Album/02 - Track.mp3',
++            title: 'Track',
++            album: { id: '', title: 'Old Album', cover: null },
++        });
++        expect(decoded.source).toMatchObject({
++            type: 'local',
++            audioUrl: '',
++            localPath: 'Old Album/02 - Track.mp3',
++            folder: 'Old Album',
++        });
++    });
++
++    test('leaves catalog tracks untouched', () => {
++        const encoded = encodeTrack(catalogTrack());
++        expect(encoded.isLocal).toBeUndefined();
++        expect(encoded.album?.cover).toBe('cover-id');
++        expect(decodeTrack(encoded).source).toEqual({ type: 'catalog' });
++    });
++});
++
++describe('local queue hydration', () => {
++    test('replaces local queue entries with live tracks, keeping entry uids, order and shuffle', () => {
++        const catalog = catalogTrack();
++        const stored = storedLocal();
++        const live = localTrack({}, { audioUrl: 'blob:fresh' });
++        const snapshot: QueueSnapshot = {
++            queue: [createEntry(catalog), createEntry(stored)],
++            shuffled: [createEntry(stored), createEntry(catalog)],
++            index: 1,
++            shuffle: true,
++            repeat: 2,
++        };
++
++        const next = hydrateLocalQueue(snapshot, [live]);
++        expect(next).not.toBeNull();
++        expect(next?.index).toBe(1);
++        expect(next?.shuffle).toBe(true);
++        expect(next?.repeat).toBe(2);
++        expect(next?.queue[0]).toBe(snapshot.queue[0]);
++        expect(next?.queue[1]?.uid).toBe(snapshot.queue[1]?.uid);
++        expect(next?.queue[1]?.track).toBe(live);
++        expect(next?.shuffled[0]?.uid).toBe(snapshot.shuffled[0]?.uid);
++        expect(next?.shuffled[0]?.track).toBe(live);
++    });
++
++    test('marks missing local queue entries unavailable and returns null when nothing changes', () => {
++        const stored = storedLocal();
++        const snapshot: QueueSnapshot = {
++            queue: [createEntry(stored)],
++            shuffled: [],
++            index: 0,
++            shuffle: false,
++            repeat: 0,
++        };
++        const missing = hydrateLocalQueue(snapshot, []);
++        expect(missing?.queue[0]?.track.unavailable).toBe(true);
++
++        const live = localTrack();
++        const hydratedSnapshot: QueueSnapshot = { ...snapshot, queue: [createEntry(live)] };
++        expect(hydrateLocalQueue(hydratedSnapshot, [live])).toBeNull();
++        expect(hydrateLocalQueue({ ...snapshot, queue: [createEntry(catalogTrack())] }, [])).toBeNull();
++    });
++});
+diff --git a/src/engine/local/hydrate.ts b/src/engine/local/hydrate.ts
+new file mode 100644
+index 0000000..22d956b
+--- /dev/null
++++ b/src/engine/local/hydrate.ts
+@@ -0,0 +1,80 @@
++import type { QueueSnapshot } from '@/engine/playback/queue-model';
++import type { Track } from '@/engine/types';
++
++export const isLocalTrack = (track: Track | null | undefined): boolean =>
++    !!track && track.source.type === 'local';
++
++const normalizePath = (value: string): string =>
++    value
++        .replace(/\\/g, '/')
++        .replace(/^\.?\/+/, '')
++        .trim();
++
++/** Folder-relative path for a local track, falling back to the id (`local-<path>`). */
++export const localPathOf = (track: Track): string => {
++    if (track.source.type !== 'local') return '';
++    const explicit = track.source.localPath;
++    if (explicit && explicit.trim()) return normalizePath(explicit);
++    return normalizePath(track.id.startsWith('local-') ? track.id.slice('local-'.length) : '');
++};
++
++const isBlobUrl = (value: string | null | undefined): boolean =>
++    typeof value === 'string' && value.startsWith('blob:');
++
++/**
++ * Swap stored local-file entries for the live tracks from the current folder
++ * scan (which carry fresh blob audio/cover URLs and the audio probe). Entries
++ * whose file is gone are kept but marked unavailable.
++ */
++export const hydrateLocalTracks = (tracks: readonly Track[], localTracks: readonly Track[]): Track[] => {
++    if (!tracks.some(isLocalTrack)) return [...tracks];
++
++    const byPath = new Map<string, Track>();
++    const byId = new Map<string, Track>();
++    for (const live of localTracks) {
++        if (!isLocalTrack(live)) continue;
++        const path = localPathOf(live).toLowerCase();
++        if (path && !byPath.has(path)) byPath.set(path, live);
++        if (!byId.has(live.id)) byId.set(live.id, live);
++    }
++
++    return tracks.map((track) => {
++        if (track.source.type !== 'local') return track;
++        const path = localPathOf(track).toLowerCase();
++        const live = (path && byPath.get(path)) || byId.get(track.id);
++        if (live) return live;
++
++        const cover = track.album?.cover;
++        return {
++            ...track,
++            unavailable: true,
++            source: { ...track.source, audioUrl: '' },
++            album: track.album && isBlobUrl(cover) ? { ...track.album, cover: null } : track.album,
++        };
++    });
++};
++
++/**
++ * Replace local entries in a persisted queue snapshot with live tracks while
++ * keeping queue order, shuffle order and entry uids intact. Returns null when
++ * nothing changed.
++ */
++export const hydrateLocalQueue = (snapshot: QueueSnapshot, localTracks: readonly Track[]): QueueSnapshot | null => {
++    const entries = [...snapshot.queue, ...snapshot.shuffled];
++    if (!entries.some((entry) => isLocalTrack(entry.track))) return null;
++
++    const hydrated = hydrateLocalTracks(
++        entries.map((entry) => entry.track),
++        localTracks
++    );
++    let changed = false;
++    const replace = (entry: QueueSnapshot['queue'][number], track: Track | undefined) => {
++        if (!track || track === entry.track) return entry;
++        changed = true;
++        return { ...entry, track };
++    };
++    const queue = snapshot.queue.map((entry, index) => replace(entry, hydrated[index]));
++    const offset = snapshot.queue.length;
++    const shuffled = snapshot.shuffled.map((entry, index) => replace(entry, hydrated[offset + index]));
++    return changed ? { ...snapshot, queue, shuffled } : null;
++};
+diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
+index 9a3081c..3ebf07d 100644
+--- a/src/engine/local/library.ts
++++ b/src/engine/local/library.ts
+@@ -38,13 +38,27 @@ const scan = async (directory: FileSystemDirectoryHandle) => {
+     snapshot.tracks.forEach(releaseTrack);
+     const tracks: Track[] = [];
+     update({ status: 'scanning', folder: directory.name, tracks: [] });
+-    for await (const { file, path } of walkAudioFiles(directory)) {
+-        const track = await fileToTrack(file, path);
+-        if (run !== generation) return [...tracks, track].forEach(releaseTrack);
+-        tracks.push(track);
+-        if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
++    try {
++        for await (const { file, path } of walkAudioFiles(directory)) {
++            let track: Track;
++            try {
++                track = await fileToTrack(file, path);
++            } catch (error) {
++                console.warn(`[local] Skipping unreadable file "${path}"`, error);
++                continue;
++            }
++            if (run !== generation) return [...tracks, track].forEach(releaseTrack);
++            tracks.push(track);
++            if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
++        }
++        if (run === generation) update({ status: 'ready', tracks: tracks.sort(byArtist) });
++    } catch (error) {
++        if (run === generation) {
++            tracks.forEach(releaseTrack);
++            update({ status: 'empty', folder: null, tracks: [] });
++        }
++        throw error;
+     }
+-    if (run === generation) update({ status: 'ready', tracks: tracks.sort(byArtist) });
+ };
+ 
+ const permitted = async (directory: FileSystemDirectoryHandle, prompt: boolean) => {
+@@ -65,6 +79,29 @@ const restore = async (): Promise<void> => {
+ 
+ export const initLocalFiles = (): Promise<void> => (initializing ??= restore());
+ 
++/**
++ * Start the local-folder scan if needed and wait until it settles. Returns the
++ * live local tracks (with fresh blob audio/cover URLs), or an empty list when
++ * no folder is available or access is still locked.
++ */
++export const readyLocalTracks = async (): Promise<readonly Track[]> => {
++    try {
++        await initLocalFiles();
++    } catch {
++        // A failed restore leaves the snapshot empty; callers treat that as no local files.
++    }
++    while (snapshot.status === 'scanning') {
++        await new Promise<void>((resolve) => {
++            const off = subscribeLocalFiles(() => {
++                if (snapshot.status === 'scanning') return;
++                off();
++                resolve();
++            });
++        });
++    }
++    return snapshot.tracks;
++};
++
+ export const loadSavedFolder = async (): Promise<void> => {
+     if (handle && (await permitted(handle, true))) await scan(handle);
+ };
+diff --git a/src/engine/local/playlists.ts b/src/engine/local/playlists.ts
+new file mode 100644
+index 0000000..c829e0e
+--- /dev/null
++++ b/src/engine/local/playlists.ts
+@@ -0,0 +1,44 @@
++import type { Player } from '@/engine/playback/player';
++import type { Track, Unsubscribe } from '@/engine/types';
++import { hydrateLocalQueue, hydrateLocalTracks, isLocalTrack } from './hydrate';
++import { initLocalFiles, localFilesSnapshot, readyLocalTracks, subscribeLocalFiles } from './library';
++
++/**
++ * Hydrate stored local tracks (playlists, recent history, etc.) against the
++ * live local folder scan, waiting for the scan when needed.
++ */
++export const resolveLocalTracks = async (tracks: readonly Track[]): Promise<Track[]> => {
++    if (!tracks.some(isLocalTrack)) return [...tracks];
++    return hydrateLocalTracks(tracks, await readyLocalTracks());
++};
++
++/**
++ * Update persisted local tracks in the player queue once the local folder is
++ * ready. Keeps queue order/shuffle/index and the current track in sync.
++ */
++export const hydratePlayerQueue = (player: Player): boolean => {
++    if (localFilesSnapshot().status !== 'ready') return false;
++    const core = player.core;
++    const next = hydrateLocalQueue(core.queue.snapshot(), localFilesSnapshot().tracks);
++    if (!next) return false;
++
++    const previousTrack = core.track;
++    core.queue.restore(next);
++    const current = core.queue.current?.track ?? null;
++    if (current && previousTrack?.id === current.id && previousTrack !== current) core.restoreTrack();
++    core.notify();
++    return true;
++};
++
++/**
++ * Start the local folder scan when the app boots and keep local queue entries
++ * hydrated whenever the scan finishes (also after the user loads a folder).
++ */
++export const attachLocalFilesToQueue = (player: Player): Unsubscribe => {
++    const sync = () => {
++        hydratePlayerQueue(player);
++    };
++    const off = subscribeLocalFiles(sync);
++    void initLocalFiles().then(sync, () => undefined);
++    return off;
++};
+diff --git a/src/engine/local/scan.test.ts b/src/engine/local/scan.test.ts
+new file mode 100644
+index 0000000..00e3656
+--- /dev/null
++++ b/src/engine/local/scan.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, test, vi } from 'vitest';
++import { walkAudioFiles } from './scan';
++
++const audioFile = (name: string) => new File(['x'], name, { type: 'audio/mpeg' });
++
++const fakeFile = (name: string, getFile: () => Promise<File> = async () => audioFile(name)) =>
++    ({
++        kind: 'file',
++        name,
++        getFile,
++    }) as unknown as FileSystemFileHandle;
++
++const fakeDirectory = (name: string, values: () => unknown) =>
++    ({
++        kind: 'directory',
++        name,
++        values,
++    }) as unknown as FileSystemDirectoryHandle;
++
++describe('walkAudioFiles', () => {
++    test('skips unreadable files and directories and keeps scanning', async () => {
++        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
++        const good = fakeFile('good.mp3');
++        const longPath = fakeFile('too-long.mp3', async () => {
++            throw new DOMException('Not found', 'NotFoundError');
++        });
++        const child = fakeDirectory('ok', async function* () {
++            yield fakeFile('nested.flac');
++        });
++        const broken = fakeDirectory('broken', () => ({
++            next: async () => {
++                throw new DOMException('Not found', 'NotFoundError');
++            },
++        }));
++        const root = fakeDirectory('Music', async function* () {
++            yield fakeFile('notes.txt');
++            yield broken;
++            yield child;
++            yield longPath;
++            yield good;
++        });
++
++        const found: string[] = [];
++        for await (const { path } of walkAudioFiles(root)) found.push(path);
++
++        expect(found).toEqual(['ok/nested.flac', 'good.mp3']);
++        expect(warn).toHaveBeenCalledTimes(2);
++        warn.mockRestore();
++    });
++});
+diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
+index bcf43f5..16262da 100644
+--- a/src/engine/local/scan.ts
++++ b/src/engine/local/scan.ts
+@@ -33,6 +33,7 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+     const audioUrl = URL.createObjectURL(file);
+     const cover = tags?.cover ? URL.createObjectURL(new Blob([tags.cover.data], { type: tags.cover.mime })) : null;
+     const artists = (tags?.artists.length ? tags.artists : ['Unknown Artist']).map((name) => ({ id: '', name }));
++    const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+     return {
+         kind: 'track',
+         id: `local-${path}`,
+@@ -57,18 +58,62 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+         audioQuality: LOSSLESS.test(file.name) ? 'LOSSLESS' : 'HIGH',
+         recordingId: null,
+         copyrights: [],
+-        source: { type: 'local', audioUrl, ...(probe && { probe }) },
++        source: {
++            type: 'local',
++            audioUrl,
++            localPath: path,
++            ...(probe && { probe }),
++            albumArtist: tags?.albumArtist ?? null,
++            folder,
++            albumTagged: Boolean(tags?.album),
++        },
+     };
+ };
+ 
++const warnUnreadable = (path: string, error: unknown): void => {
++    console.warn(`[local] Skipping unreadable entry "${path}"`, error);
++};
++
++// Some filesystem entries cannot be opened by the File System Access API on
++// Windows (for example paths longer than MAX_PATH, or entries removed while
++// scanning). Skip those entries/subtrees instead of aborting the whole scan.
+ export async function* walkAudioFiles(
+     directory: FileSystemDirectoryHandle,
+     prefix = ''
+ ): AsyncGenerator<{ file: File; path: string }> {
+-    for await (const entry of directory.values()) {
++    let iterator: AsyncIterator<FileSystemHandle>;
++    try {
++        iterator = directory.values();
++    } catch (error) {
++        warnUnreadable(prefix || directory.name, error);
++        return;
++    }
++
++    while (true) {
++        let result: IteratorResult<FileSystemHandle>;
++        try {
++            result = await iterator.next();
++        } catch (error) {
++            warnUnreadable(prefix || directory.name, error);
++            return;
++        }
++        if (result.done) break;
++
++        const entry = result.value;
+         const path = `${prefix}${entry.name}`;
+-        if (entry.kind === 'directory') yield* walkAudioFiles(entry, `${path}/`);
+-        else if (AUDIO.test(entry.name)) yield { file: await entry.getFile(), path };
++        try {
++            if (entry.kind === 'directory') {
++                yield* walkAudioFiles(entry as FileSystemDirectoryHandle, `${path}/`);
++            } else if (entry.kind === 'file' && AUDIO.test(entry.name)) {
++                try {
++                    yield { file: await (entry as FileSystemFileHandle).getFile(), path };
++                } catch (error) {
++                    warnUnreadable(path, error);
++                }
++            }
++        } catch (error) {
++            warnUnreadable(path, error);
++        }
+     }
+ }
+ 
+diff --git a/src/engine/playback/failover.test.ts b/src/engine/playback/failover.test.ts
+index 8f6e9c5..583f062 100644
+--- a/src/engine/playback/failover.test.ts
++++ b/src/engine/playback/failover.test.ts
+@@ -5,11 +5,21 @@ import {
+     isDuplicateUnavailable,
+     isRetryableMediaError,
+     MAX_LISTEN_ATTEMPT,
++    MAX_RECOVERY_ATTEMPTS,
+     MID_PLAY_RETRIES,
+     MID_PLAY_WINDOW_MS,
+     nextListenAttempt,
++    nextRecoveryAttempt,
++    RECOVERY_BUDGET_MS,
++    RECOVERY_STABLE_S,
++    recoveryProgressed,
+     SESSION_RENEW_INTERVAL_MS,
++    shouldRecoverStall,
+     shouldRenewSession,
++    STALL_PREEMPT_BUFFER_S,
++    STALL_PREEMPT_GRACE_MS,
++    STALL_RECOVERY_MS,
++    STALL_TIMEOUT_MS,
+     UNAVAILABLE_DEDUPE_MS,
+ } from './failover';
+ 
+@@ -47,6 +57,60 @@ describe('mid-play recovery', () => {
+     });
+ });
+ 
++describe('stall recovery', () => {
++    const state = (overrides: Partial<Parameters<typeof shouldRecoverStall>[0]> = {}) => ({
++        starved: false,
++        loading: true,
++        bufferedAhead: 20,
++        stalledMs: 0,
++        played: true,
++        ...overrides,
++    });
++
++    test('waits for the startup grace while the first bytes are loading', () => {
++        expect(shouldRecoverStall(state({ played: false, starved: true, stalledMs: STALL_TIMEOUT_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ played: false, starved: true, stalledMs: STALL_TIMEOUT_MS }))).toBe(true);
++        expect(shouldRecoverStall(state({ played: false, bufferedAhead: 2, stalledMs: STALL_TIMEOUT_MS }))).toBe(false);
++    });
++
++    test('recovers a starved mid-play stream after the short timeout', () => {
++        expect(shouldRecoverStall(state({ starved: true, stalledMs: STALL_RECOVERY_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ starved: true, stalledMs: STALL_RECOVERY_MS }))).toBe(true);
++    });
++
++    test('pre-empts a stalled download only while the buffer is running low', () => {
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S + 1, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(false);
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(true);
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S, stalledMs: STALL_PREEMPT_GRACE_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ loading: false, bufferedAhead: 2, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(false);
++    });
++});
++
++describe('recovery budget', () => {
++    test('counts attempts per track and gives up after the cap', () => {
++        let budget = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(budget?.attempts).toBe(1);
++        for (let i = 2; i <= MAX_RECOVERY_ATTEMPTS; i++) {
++            budget = nextRecoveryAttempt(budget, 't', 10, 1000 * i);
++        }
++        expect(budget?.attempts).toBe(MAX_RECOVERY_ATTEMPTS);
++        expect(nextRecoveryAttempt(budget, 't', 10, 10_000)).toBeNull();
++        expect(nextRecoveryAttempt(budget, 'u', 0, 10_000)?.attempts).toBe(1);
++    });
++
++    test('gives up when the time budget runs out', () => {
++        const first = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(nextRecoveryAttempt(first, 't', 10, RECOVERY_BUDGET_MS + 1)).toBeNull();
++    });
++
++    test('settles after playback advances past the stall point', () => {
++        const budget = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(recoveryProgressed(budget, 't', 10 + RECOVERY_STABLE_S - 0.1)).toBe(false);
++        expect(recoveryProgressed(budget, 't', 10 + RECOVERY_STABLE_S)).toBe(true);
++        expect(recoveryProgressed(budget, 'u', 100)).toBe(false);
++    });
++});
++
+ describe('source failover', () => {
+     test('advances the listen attempt until the maximum', () => {
+         expect(nextListenAttempt(0)).toBe(1);
+diff --git a/src/engine/playback/failover.ts b/src/engine/playback/failover.ts
+index 5c1b004..39b27e5 100644
+--- a/src/engine/playback/failover.ts
++++ b/src/engine/playback/failover.ts
+@@ -4,6 +4,13 @@ export const MID_PLAY_WINDOW_MS = 60_000;
+ export const SESSION_RENEW_INTERVAL_MS = 60_000;
+ export const UNAVAILABLE_DEDUPE_MS = 30_000;
+ export const STALL_TIMEOUT_MS = 12_000;
++export const STALL_RECOVERY_MS = 3_000;
++export const STALL_PREEMPT_GRACE_MS = 6_000;
++export const STALL_PREEMPT_BUFFER_S = 8;
++export const MAX_RECOVERY_ATTEMPTS = 5;
++export const RECOVERY_BUDGET_MS = 20_000;
++export const RECOVERY_STABLE_S = 5;
++export const FAILURE_DEDUPE_MS = 2_000;
+ 
+ export interface MidPlayRecovery {
+     id: string;
+@@ -32,6 +39,49 @@ export const decideMidPlayRecovery = (
+     return { retry: true, state: next, delayMs: 750 * 2 ** (count - 1) };
+ };
+ 
++export interface StallState {
++    starved: boolean;
++    loading: boolean;
++    bufferedAhead: number;
++    stalledMs: number;
++    played: boolean;
++}
++
++// Decide when a silent media element should be reloaded. Before the current load has
++// actually produced audio, allow a longer first-byte grace; once audio was flowing, a
++// short buffer stall is enough to retry, and a download that stalls with a healthy
++// buffer is only pre-empted when the remaining audio runs low.
++export const shouldRecoverStall = (state: StallState): boolean => {
++    if (!state.played) return state.starved && state.stalledMs >= STALL_TIMEOUT_MS;
++    if (state.starved) return state.stalledMs >= STALL_RECOVERY_MS;
++    if (!state.loading) return false;
++    return state.stalledMs >= STALL_PREEMPT_GRACE_MS && state.bufferedAhead <= STALL_PREEMPT_BUFFER_S;
++};
++
++export interface RecoveryBudget {
++    trackId: string;
++    since: number;
++    attempts: number;
++    pos: number;
++}
++
++export const nextRecoveryAttempt = (
++    current: RecoveryBudget | null,
++    trackId: string,
++    pos: number,
++    now: number
++): RecoveryBudget | null => {
++    if (!current || current.trackId !== trackId) return { trackId, since: now, attempts: 1, pos };
++    if (current.attempts >= MAX_RECOVERY_ATTEMPTS || now - current.since > RECOVERY_BUDGET_MS) return null;
++    return { ...current, attempts: current.attempts + 1 };
++};
++
++export const recoveryProgressed = (
++    budget: RecoveryBudget | null,
++    trackId: string | null,
++    position: number
++): boolean => !!budget && budget.trackId === trackId && position >= budget.pos + RECOVERY_STABLE_S;
++
+ export const nextListenAttempt = (failedAttempt: number | null): number | null => {
+     if (failedAttempt === null) return null;
+     const attempt = failedAttempt + 1;
+diff --git a/src/engine/playback/listeners.ts b/src/engine/playback/listeners.ts
+index 6de1122..777dc67 100644
+--- a/src/engine/playback/listeners.ts
++++ b/src/engine/playback/listeners.ts
+@@ -4,7 +4,7 @@ import { addToHistory } from '@/engine/storage/history';
+ import { getSetting } from '@/engine/storage/settings';
+ import { SETTINGS } from '@/engine/storage/settings-schema';
+ import type { PlayerCore } from './core';
+-import { isRetryableMediaError, STALL_TIMEOUT_MS } from './failover';
++import { isRetryableMediaError, shouldRecoverStall, STALL_PREEMPT_BUFFER_S } from './failover';
+ import { setMediaPlaybackState } from './media-session';
+ import { savePosition } from './persistence';
+ import { MIN_LEADING_S } from './silence';
+@@ -12,6 +12,7 @@ import { MIN_LEADING_S } from './silence';
+ const BUFFERING_DELAY_MS = 350;
+ const HISTORY_AFTER_S = 10;
+ const POSITION_SAVE_MS = 3000;
++const STALL_POLL_MS = 500;
+ 
+ interface ListenerActions {
+     playNext(): void;
+@@ -77,34 +78,83 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+     const attach = (element: HTMLAudioElement) => {
+         const isActive = () => core.active === element;
+         let bufferTimer: ReturnType<typeof setTimeout> | undefined;
+-        let stallTimer: ReturnType<typeof setTimeout> | undefined;
++        let stallWatch: ReturnType<typeof setInterval> | undefined;
++        let stalledAt = 0;
++        let seenBufferedEnd = 0;
++        let playedSinceLoad = false;
+         const clearBuffering = () => {
+             clearTimeout(bufferTimer);
+             if (isActive()) core.setBuffering(false);
+         };
+         const clearStall = () => {
+-            clearTimeout(stallTimer);
+-            stallTimer = undefined;
++            if (stallWatch === undefined) return;
++            clearInterval(stallWatch);
++            stallWatch = undefined;
+         };
++        const bufferedEnd = (): number => {
++            const ranges = element.buffered;
++            return ranges.length ? ranges.end(ranges.length - 1) : 0;
++        };
++        const bufferedAhead = (): number => {
++            const ranges = element.buffered;
++            const time = element.currentTime;
++            for (let i = 0; i < ranges.length; i++) {
++                if (ranges.start(i) <= time + 0.25 && ranges.end(i) > time) return ranges.end(i) - time;
++            }
++            return 0;
++        };
++        const checkStall = () => {
++            if (!isActive() || element.paused || !element.src) {
++                clearStall();
++                return;
++            }
++            const now = Date.now();
++            const end = bufferedEnd();
++            const grew = end > seenBufferedEnd + 0.05;
++            if (grew) {
++                seenBufferedEnd = end;
++                stalledAt = now;
++            }
++            const ahead = Math.max(0, bufferedAhead());
++            if (grew && element.readyState >= 3 && ahead > STALL_PREEMPT_BUFFER_S) {
++                clearStall();
++                return;
++            }
++            const starved = element.readyState < 3;
++            if (
++                shouldRecoverStall({
++                    starved,
++                    loading: element.networkState === 2,
++                    bufferedAhead: ahead,
++                    stalledMs: now - stalledAt,
++                    played: playedSinceLoad,
++                })
++            ) {
++                clearStall();
++                const reason = starved ? 'starved' : `${ahead.toFixed(1)}s buffered`;
++                core.events.emit('log', `stall retry at ${(element.currentTime || 0).toFixed(1)} (${reason})`);
++                actions.retryStream();
++            }
++        };
++        const startStallWatch = () => {
++            if (stallWatch !== undefined || element.paused) return;
++            stalledAt = Date.now();
++            seenBufferedEnd = bufferedEnd();
++            stallWatch = setInterval(checkStall, STALL_POLL_MS);
++        };
++        const on = (type: string, listener: () => void) => element.addEventListener(type, listener);
+         const onWaiting = () => {
+             if (!isActive()) return;
+             clearTimeout(bufferTimer);
+             bufferTimer = setTimeout(() => {
+                 if (isActive() && element.readyState < 3) core.setBuffering(true);
+             }, BUFFERING_DELAY_MS);
+-            if (stallTimer || element.paused) return;
+-            const stalledAt = element.currentTime;
+-            stallTimer = setTimeout(() => {
+-                stallTimer = undefined;
+-                if (!isActive() || element.paused || !element.src) return;
+-                if (element.readyState >= 3 || element.currentTime !== stalledAt) return;
+-                actions.retryStream();
+-            }, STALL_TIMEOUT_MS);
++            startStallWatch();
+         };
+-        const on = (type: string, listener: () => void) => element.addEventListener(type, listener);
+         on('waiting', onWaiting);
+         on('stalled', onWaiting);
+         on('playing', () => {
++            playedSinceLoad = true;
+             clearBuffering();
+             clearStall();
+             if (!isActive()) return;
+@@ -116,6 +166,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+             core.updatePosition();
+         });
+         on('emptied', () => {
++            playedSinceLoad = false;
+             clearBuffering();
+             clearStall();
+         });
+@@ -124,12 +175,16 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('loadstart', () => {
+             if (!isActive()) return;
++            playedSinceLoad = false;
+             audioGraph.lag.refill();
+             historyLoggedId = null;
+         });
+         on('play', () => {
+             if (!isActive()) return;
+-            if (element.readyState < 3) core.setBuffering(true);
++            if (element.readyState < 3) {
++                core.setBuffering(true);
++                startStallWatch();
++            }
+             if (!audioGraph.isReady() && !core.native) {
+                 audioGraph.init(element);
+                 core.applyVolume();
+@@ -166,6 +221,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('ended', () => {
+             clearBuffering();
++            clearStall();
+             if (!isActive() || core.crossfading || core.mix.suppressesEnded(element)) return;
+             startedTrackId = null;
+             historyLoggedId = null;
+@@ -174,7 +230,6 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+             actions.playNext();
+         });
+         on('timeupdate', () => {
+-            if (stallTimer && element.readyState >= 3) clearStall();
+             if (isActive()) onTimeUpdate(element);
+         });
+         on('seeked', () => {
+@@ -198,6 +253,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('error', () => {
+             clearBuffering();
++            clearStall();
+             if (!isActive() || !element.src) return;
+             core.setLoading(false);
+             core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
+diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
+index fe0bfd3..42ac034 100644
+--- a/src/engine/playback/player.ts
++++ b/src/engine/playback/player.ts
+@@ -43,7 +43,7 @@ export class Player {
+         const core = this.core;
+         core.hooks = {
+             playNext: () => this.next(),
+-            recover: () => this.recovery.recoverMidPlay(),
++            recover: () => this.recovery.recoverLoadFailure(),
+             extendQueue: () => void this.extension.extendArtistIfNeeded(),
+         };
+         const muted = getSetting(SETTINGS.muted);
+@@ -162,9 +162,9 @@ export class Player {
+     async togglePlay(): Promise<void> {
+         const core = this.core;
+         const element = core.active;
+-        if (!(element.src || element.currentSrc) || element.error) {
++        if (!(element.src || element.currentSrc) || element.error || core.error) {
+             if (!core.track) return;
+-            const start = element.error ? (isWebKitGtk ? core.lastPosition : 0) : core.resumePosition;
++            const start = core.error || element.error ? core.lastPosition : core.resumePosition;
+             core.resumePosition = 0;
+             await core.playFromQueue(start);
+             return;
+@@ -172,7 +172,7 @@ export class Player {
+         if (element.paused) {
+             if (core.staleStream) return core.playFromQueue(element.currentTime);
+             void audioGraph.resume();
+-            await core.safePlay(element).catch(() => core.playFromQueue(0));
++            await core.safePlay(element).catch(() => core.playFromQueue(core.lastPosition));
+             return;
+         }
+         this.pause();
+diff --git a/src/engine/playback/recommendations.ts b/src/engine/playback/recommendations.ts
+index afdb3a9..81438e9 100644
+--- a/src/engine/playback/recommendations.ts
++++ b/src/engine/playback/recommendations.ts
+@@ -30,17 +30,21 @@ interface Library extends SeedSources {
+     playlists: readonly (readonly Track[])[];
+ }
+ 
++const catalogOnly = (tracks: readonly Track[]): Track[] =>
++    tracks.filter((track) => track.source.type !== 'local');
++
+ const loadLibrary = async (): Promise<Library> => {
+     const [favorites, playlists, history] = await Promise.all([
+         getFavorites('track'),
+         getPlaylists({ includeTracks: true }),
+         getHistory(),
+     ]);
++    const catalogHistory = catalogOnly(history.map((e) => e.track));
+     return {
+-        favoriteTracks: favorites,
+-        playlists: playlists.map((p) => p.tracks),
+-        playlistTracks: playlists.flatMap((p) => p.tracks),
+-        history: history.map((e) => e.track),
++        favoriteTracks: catalogOnly(favorites),
++        playlists: playlists.map((p) => catalogOnly(p.tracks)),
++        playlistTracks: playlists.flatMap((p) => catalogOnly(p.tracks)),
++        history: catalogHistory,
+     };
+ };
+ 
+diff --git a/src/engine/playback/recovery.ts b/src/engine/playback/recovery.ts
+index c847036..226e542 100644
+--- a/src/engine/playback/recovery.ts
++++ b/src/engine/playback/recovery.ts
+@@ -6,14 +6,30 @@ import {
+ } from '@/engine/api/session';
+ import { reportPlay } from '@/engine/api/listen-source';
+ import type { PlayerCore } from './core';
+-import { decideMidPlayRecovery, failureKey, nextListenAttempt, shouldRenewSession } from './failover';
++import {
++    decideMidPlayRecovery,
++    failureKey,
++    FAILURE_DEDUPE_MS,
++    nextListenAttempt,
++    nextRecoveryAttempt,
++    recoveryProgressed,
++    shouldRenewSession,
++    type RecoveryBudget,
++} from './failover';
+ 
+ export class Recovery {
+     private lastRenewAt = 0;
+     private checkingSession = false;
+-    private lastFailureKey: string | null = null;
++    private lastFailure: { key: string; at: number } | null = null;
++    private budget: RecoveryBudget | null = null;
+ 
+-    constructor(private readonly core: PlayerCore) {}
++    constructor(private readonly core: PlayerCore) {
++        core.events.on('time', () => {
++            if (!this.budget) return;
++            const at = core.active.currentTime || 0;
++            if (recoveryProgressed(this.budget, core.track?.id ?? null, at)) this.budget = null;
++        });
++    }
+ 
+     recoverMidPlay(): boolean {
+         const core = this.core;
+@@ -29,12 +45,35 @@ export class Recovery {
+         if (!decision.retry) return false;
+         const rec = decision.state;
+         core.setBuffering(true);
++        core.events.emit('log', `mid-play retry ${rec.count} at ${rec.pos.toFixed(1)}`);
+         setTimeout(() => {
+             if (core.track?.id === track.id && core.midPlayRecovery === rec) void core.playFromQueue(rec.pos);
+         }, decision.delayMs);
+         return true;
+     }
+ 
++    // Called from PlayerCore.reportUnavailable when a recovery load itself fails.
++    recoverLoadFailure(): boolean {
++        return this.tryRecover();
++    }
++
++    private tryRecover(): boolean {
++        const core = this.core;
++        const track = core.track;
++        if (!track) return false;
++        const budget = nextRecoveryAttempt(
++            this.budget,
++            track.id,
++            core.active.currentTime || 0,
++            Date.now()
++        );
++        if (!budget) return false;
++        this.budget = budget;
++        if (this.recoverMidPlay() || this.failover()) return true;
++        this.budget = null;
++        return false;
++    }
++
+     failover(): boolean {
+         const core = this.core;
+         const track = core.track;
+@@ -45,6 +84,7 @@ export class Recovery {
+         core.listenRetry = { id: track.id, attempt, failed: stream.rid };
+         core.preloader.discard(track.id);
+         core.setBuffering(true);
++        core.events.emit('log', `source failover ${attempt} from ${stream.rid ?? 'unknown'}`);
+         void core.playFromQueue(core.active.currentTime || 0, { gesture: true });
+         return true;
+     }
+@@ -73,11 +113,16 @@ export class Recovery {
+ 
+     private failStream(problem: SessionProblem | null = null): void {
+         const core = this.core;
+-        if (!problem && (this.recoverMidPlay() || this.failover())) return;
+         const key = failureKey(core.stream?.listenId ?? null, core.active.src, core.track?.id ?? null);
+-        if (key && key === this.lastFailureKey) return;
+-        this.lastFailureKey = key;
++        const now = Date.now();
++        if (key && this.lastFailure?.key === key && now - this.lastFailure.at < FAILURE_DEDUPE_MS) return;
++        if (!problem && this.tryRecover()) return;
++        this.budget = null;
++        this.lastFailure = key ? { key, at: now } : null;
++        core.listenRetry = null;
++        core.midPlayRecovery = null;
+         reportPlay(core.stream?.rid, { ok: false });
++        core.events.emit('log', `playback failed at ${(core.active.currentTime || 0).toFixed(1)}`);
+         core.active.pause();
+         core.setLoading(false);
+         const media = core.active.error;
+diff --git a/src/engine/playback/stream.ts b/src/engine/playback/stream.ts
+index 40c1c3b..a069ce5 100644
+--- a/src/engine/playback/stream.ts
++++ b/src/engine/playback/stream.ts
+@@ -4,6 +4,8 @@ import { openAudioUrl } from '@/engine/api/direct-audio';
+ import { activeSource, type StreamSource } from '@/engine/api/source-choice';
+ import { withPlaybackSession } from '@/engine/api/session';
+ import { createMediaUrl, hasMediaServer, releaseMediaUrl } from '@/engine/audio/media-url';
++import { localPathOf } from '@/engine/local/hydrate';
++import { localFilesSnapshot, readyLocalTracks } from '@/engine/local/library';
+ import { offlineStream } from '@/engine/offline/library';
+ import { UrlPool } from '@/engine/offline/url-pool';
+ import type { ListenDescriptor, Quality, StreamProbe, Track } from '@/engine/types';
+@@ -59,6 +61,17 @@ const fetchBlobUrl = async (url: string): Promise<string> => {
+     }
+ };
+ 
++const liveLocalTrack = (track: Track, localTracks: readonly Track[]): Track | null => {
++    const path = localPathOf(track).toLowerCase();
++    return (
++        localTracks.find((live) => {
++            if (live.source.type !== 'local') return false;
++            if (live.id === track.id) return true;
++            return Boolean(path && localPathOf(live).toLowerCase() === path);
++        }) ?? null
++    );
++};
++
+ export const resolveStream = async (
+     track: Track,
+     quality: Quality,
+@@ -66,7 +79,18 @@ export const resolveStream = async (
+ ): Promise<StreamInfo> => {
+     const source = track.source;
+     if (source.type === 'podcast') return directInfo(await openAudioUrl(source.audioUrl));
+-    if (source.type === 'local') return directInfo(await localUrl(source.audioUrl));
++    if (source.type === 'local') {
++        let url = source.audioUrl;
++        if (!url) {
++            // A restored queue/playlist entry may not be hydrated yet: resolve the
++            // live file from the local folder scan (waiting if a scan is running).
++            const live =
++                liveLocalTrack(track, localFilesSnapshot().tracks) ?? liveLocalTrack(track, await readyLocalTracks());
++            url = live?.source.type === 'local' ? live.source.audioUrl : '';
++        }
++        if (!url) throw new NoSourceError();
++        return directInfo(await localUrl(url));
++    }
+     const offline = await offlineStream(track.id);
+     const chosen = activeSource(track.id);
+     const saved = offline && { ...directInfo(offline.url), quality: offline.quality, probe: offline.probe };
+diff --git a/src/engine/storage/playlists.ts b/src/engine/storage/playlists.ts
+index 643c159..cb67d8a 100644
+--- a/src/engine/storage/playlists.ts
++++ b/src/engine/storage/playlists.ts
+@@ -33,7 +33,8 @@ export const collageImages = (tracks: readonly Pick<StoredTrack, 'album'>[]): st
+ const withMetadata = (playlist: UserPlaylist): UserPlaylist => ({
+     ...playlist,
+     numberOfTracks: playlist.tracks.length,
+-    images: playlist.cover ? [] : collageImages(playlist.tracks),
++    // Local cover art uses blob URLs that die with the session; don't persist them.
++    images: playlist.cover ? [] : collageImages(playlist.tracks).filter((cover) => !cover.startsWith('blob:')),
+ });
+ 
+ const save = async (playlist: UserPlaylist, action: 'create' | 'update'): Promise<UserPlaylist> => {
+diff --git a/src/engine/storage/stored.ts b/src/engine/storage/stored.ts
+index faab0e6..f4ec8e7 100644
+--- a/src/engine/storage/stored.ts
++++ b/src/engine/storage/stored.ts
+@@ -41,6 +41,11 @@ export interface StoredTrack {
+     isTracker?: boolean | null;
+     trackerInfo?: Partial<TrackerInfo> | null;
+     audioUrl?: string | null;
++    isLocal?: boolean | null;
++    localPath?: string | null;
++    folder?: string | null;
++    albumArtist?: string | null;
++    albumTagged?: boolean | null;
+     isPodcast?: boolean | null;
+     enclosureUrl?: string | null;
+     enclosureType?: string | null;
+diff --git a/src/engine/storage/wire.ts b/src/engine/storage/wire.ts
+index ede168a..d7b474c 100644
+--- a/src/engine/storage/wire.ts
++++ b/src/engine/storage/wire.ts
+@@ -57,6 +57,12 @@ const trackerInfo = (raw: Partial<TrackerInfo> | null | undefined): TrackerInfo
+     availableLength: raw?.availableLength ?? '',
+ });
+ 
++const storedLocalPath = (raw: StoredTrack): string => {
++    if (typeof raw.localPath === 'string' && raw.localPath.trim()) return raw.localPath;
++    const id = String(raw.id ?? '');
++    return id.startsWith('local-') ? id.slice('local-'.length) : '';
++};
++
+ const decodeSource = (raw: StoredTrack): TrackSource => {
+     const id = String(raw.id);
+     if (raw.isTracker || id.startsWith('tracker-')) {
+@@ -72,6 +78,21 @@ const decodeSource = (raw: StoredTrack): TrackSource => {
+             publishedAt: Number(raw.publishedAt) || 0,
+         };
+     }
++    if (raw.isLocal || id.startsWith('local-')) {
++        // No audio URL is persisted for local files: the live track from the
++        // folder scan is re-attached whenever the playlist/queue loads.
++        const localPath = storedLocalPath(raw);
++        const folder =
++            raw.folder ?? (localPath.includes('/') ? localPath.slice(0, localPath.lastIndexOf('/')) : '');
++        return {
++            type: 'local',
++            audioUrl: '',
++            localPath,
++            folder,
++            albumArtist: raw.albumArtist ?? null,
++            albumTagged: raw.albumTagged ?? undefined,
++        };
++    }
+     return { type: 'catalog' };
+ };
+ 
+@@ -86,6 +107,15 @@ const encodeSource = (source: TrackSource): Partial<StoredTrack> => {
+             publishedAt: source.publishedAt,
+         };
+     }
++    if (source.type === 'local') {
++        return {
++            isLocal: true,
++            localPath: source.localPath || null,
++            folder: source.folder ?? '',
++            albumArtist: source.albumArtist ?? null,
++            albumTagged: source.albumTagged,
++        };
++    }
+     return {};
+ };
+ 
+@@ -132,6 +162,13 @@ export const decodeTrack = (raw: StoredTrack): Track => {
+     };
+ };
+ 
++const storedCover = (track: Track): string | null => {
++    const cover = track.album?.cover ?? null;
++    // Local cover art is a session-only blob URL; the live cover is re-attached on load.
++    if (track.source.type === 'local' && cover?.startsWith('blob:')) return null;
++    return cover;
++};
++
+ export const encodeTrack = (track: Track): StoredTrack => ({
+     id: track.id,
+     title: track.title,
+@@ -143,7 +180,7 @@ export const encodeTrack = (track: Track): StoredTrack => ({
+         ? {
+               id: track.album.id,
+               title: track.album.title,
+-              cover: track.album.cover,
++              cover: storedCover(track),
+               releaseDate: track.album.releaseDate,
+               label: track.album.label,
+               copyright: track.album.copyright,
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index 7772a97..b2aa95b 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -43,7 +43,16 @@ export type TrackSource =
+     | { type: 'catalog' }
+     | { type: 'tracker'; audioUrl: string | null; tracker: TrackerInfo }
+     | { type: 'podcast'; audioUrl: string; mimeType: string; feedId: Id; publishedAt: number }
+-    | { type: 'local'; audioUrl: string; probe?: StreamProbe };
++    | {
++          type: 'local';
++          audioUrl: string;
++          /** Folder-relative path inside the selected music folder. Used to re-attach the live file after reload. */
++          localPath?: string;
++          probe?: StreamProbe;
++          albumArtist?: string | null;
++          folder?: string;
++          albumTagged?: boolean;
++      };
+ 
+ export interface Track {
+     kind: 'track';
+diff --git a/src/features/home/useUserLibrary.ts b/src/features/home/useUserLibrary.ts
+index 1171e6d..57ba594 100644
+--- a/src/features/home/useUserLibrary.ts
++++ b/src/features/home/useUserLibrary.ts
+@@ -1,14 +1,17 @@
+ import { getPlaylists } from '@/engine/storage/playlists';
++import type { Track } from '@/engine/types';
+ import { useLibrary } from '@/stores/library';
+ import type { UserLibrary } from './personalize';
+ 
+ export const loadUserLibrary = async (): Promise<UserLibrary> => {
+     const { favorites, favoriteIds, history } = useLibrary.getState();
+     const playlists = await getPlaylists({ includeTracks: true });
++    // Local files have no catalog ids, so keep them out of catalog recommendations.
++    const catalogOnly = (tracks: readonly Track[]) => tracks.filter((track) => track.source.type !== 'local');
+     return {
+-        playlistTracks: playlists.flatMap((playlist) => playlist.tracks),
+-        favoriteTracks: favorites.track,
+-        history: history.map((entry) => entry.track),
++        playlistTracks: catalogOnly(playlists.flatMap((playlist) => playlist.tracks)),
++        favoriteTracks: catalogOnly(favorites.track),
++        history: catalogOnly(history.map((entry) => entry.track)),
+         favoriteAlbumIds: favoriteIds.album,
+         favoriteArtistIds: favoriteIds.artist,
+     };
+diff --git a/src/features/library/DesktopSyncPanel.tsx b/src/features/library/DesktopSyncPanel.tsx
+new file mode 100644
+index 0000000..8b15c54
+--- /dev/null
++++ b/src/features/library/DesktopSyncPanel.tsx
+@@ -0,0 +1,182 @@
++import { Check, Copy, RefreshCw, Smartphone } from 'lucide-react';
++import { useEffect, useRef, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import {
++    localSyncChooseFolder,
++    localSyncClear,
++    localSyncRescan,
++    localSyncStatus,
++    localSyncSupported,
++    type LocalSyncStatus,
++} from '@/engine/desktop/localSync';
++import { Button, Spinner, toast } from '@/ui';
++import styles from './Library.module.css';
++
++export function DesktopSyncPanel() {
++    const { t } = useTranslation();
++    const supported = localSyncSupported();
++    const [status, setStatus] = useState<LocalSyncStatus | null>(null);
++    const [busy, setBusy] = useState(false);
++    const [copied, setCopied] = useState<string | null>(null);
++    const mounted = useRef(true);
++
++    useEffect(() => {
++        mounted.current = true;
++        return () => {
++            mounted.current = false;
++        };
++    }, []);
++
++    useEffect(() => {
++        if (!supported) return;
++        let cancelled = false;
++        const refresh = async () => {
++            const next = await localSyncStatus();
++            if (!cancelled && next) setStatus(next);
++        };
++        void refresh();
++        const timer = setInterval(() => void refresh(), 2000);
++        return () => {
++            cancelled = true;
++            clearInterval(timer);
++        };
++    }, [supported]);
++
++    if (!supported) return null;
++
++    const run = async (work: () => Promise<LocalSyncStatus | null>) => {
++        if (busy) return;
++        setBusy(true);
++        try {
++            const next = await work();
++            if (mounted.current && next) setStatus(next);
++        } finally {
++            if (mounted.current) setBusy(false);
++        }
++    };
++
++    const copy = async (key: string, value: string) => {
++        try {
++            await navigator.clipboard.writeText(value);
++            setCopied(key);
++            toast.success(t('library.local.sync.copied'));
++            setTimeout(() => mounted.current && setCopied((current) => (current === key ? null : current)), 1500);
++        } catch {
++            // Clipboard access can be blocked; the value stays selectable in the UI.
++        }
++    };
++
++    const ready = Boolean(status?.folder && status.url && !status.error);
++    const scanning = Boolean(status?.scanning);
++
++    return (
++        <div className={styles.syncPanel}>
++            <div className={styles.syncInfo}>
++                <span className={styles.syncIcon} aria-hidden="true">
++                    <Smartphone />
++                </span>
++                <div className={styles.syncText}>
++                    <span className={styles.syncTitle}>{t('library.local.sync.title')}</span>
++                    <span className={styles.syncDesc}>
++                        {!status?.folder
++                            ? t('library.local.sync.description')
++                            : scanning
++                              ? t('library.local.sync.scanning', { folder: status.folder })
++                              : status.error
++                                ? status.error
++                                : t('library.local.sync.ready', {
++                                      folder: status.folder,
++                                      count: status.albumCount,
++                                      tracks: status.trackCount,
++                                  })}
++                    </span>
++                    {ready && <span className={styles.syncDesc}>{t('library.local.sync.instructions')}</span>}
++                </div>
++            </div>
++
++            {ready && status?.url ? (
++                <>
++                    <div className={styles.syncCredentials}>
++                        <span className={styles.syncField}>
++                            <span className={styles.syncFieldLabel}>{t('library.local.sync.address')}</span>
++                            <button
++                                type="button"
++                                className={styles.syncValue}
++                                title={t('library.local.sync.copy')}
++                                onClick={() => void copy('url', status?.url ?? '')}
++                            >
++                                {status.url}
++                                {copied === 'url' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
++                            </button>
++                        </span>
++                        <span className={styles.syncField}>
++                            <span className={styles.syncFieldLabel}>{t('library.local.sync.pairingCode')}</span>
++                            <button
++                                type="button"
++                                className={styles.syncValue}
++                                title={t('library.local.sync.copy')}
++                                onClick={() => void copy('token', status.token)}
++                            >
++                                {status.token}
++                                {copied === 'token' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
++                            </button>
++                        </span>
++                    </div>
++                    <div className={styles.syncActions}>
++                        <Button
++                            size="sm"
++                            variant="ghost"
++                            icon={<RefreshCw />}
++                            disabled={busy || scanning}
++                            onClick={() => void run(localSyncRescan)}
++                        >
++                            {t('library.local.sync.rescan')}
++                        </Button>
++                        <Button
++                            size="sm"
++                            variant="ghost"
++                            disabled={busy}
++                            onClick={() => void run(localSyncClear)}
++                        >
++                            {t('library.local.sync.stop')}
++                        </Button>
++                    </div>
++                </>
++            ) : (
++                <div className={styles.syncActions}>
++                    {!status?.folder ? (
++                        <Button
++                            size="sm"
++                            variant="primary"
++                            disabled={busy}
++                            icon={<Smartphone />}
++                            onClick={() => void run(localSyncChooseFolder)}
++                        >
++                            {t('library.local.sync.chooseFolder')}
++                        </Button>
++                    ) : (
++                        <>
++                            <Button
++                                size="sm"
++                                variant="ghost"
++                                disabled={busy}
++                                onClick={() => void run(localSyncChooseFolder)}
++                            >
++                                {t('library.local.sync.chooseDifferent')}
++                            </Button>
++                            <Button
++                                size="sm"
++                                variant="ghost"
++                                disabled={busy}
++                                onClick={() => void run(localSyncClear)}
++                            >
++                                {t('library.local.sync.stop')}
++                            </Button>
++                        </>
++                    )}
++                    {scanning && <Spinner size="sm" />}
++                </div>
++            )}
++        </div>
++    );
++}
+diff --git a/src/features/library/Library.module.css b/src/features/library/Library.module.css
+index e272e7d..59f2417 100644
+--- a/src/features/library/Library.module.css
++++ b/src/features/library/Library.module.css
+@@ -132,3 +132,109 @@
+     display: flex;
+     gap: var(--space-1);
+ }
++
++.syncPanel {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-3) var(--space-4);
++    margin-bottom: var(--space-4);
++    padding: var(--space-3) var(--space-4);
++    border: 1px solid var(--color-border);
++    border-radius: var(--radius-md);
++    background: var(--color-surface);
++}
++
++.syncInfo {
++    display: flex;
++    flex: 1 1 18rem;
++    align-items: center;
++    gap: var(--space-3);
++    min-width: 0;
++}
++
++.syncIcon {
++    display: grid;
++    flex-shrink: 0;
++    place-items: center;
++    width: 2.5rem;
++    height: 2.5rem;
++    border-radius: var(--radius-full);
++    background: var(--color-surface-2);
++    color: var(--color-muted);
++}
++
++.syncIcon svg {
++    width: 1.25rem;
++    height: 1.25rem;
++}
++
++.syncText {
++    display: flex;
++    flex-direction: column;
++    gap: 2px;
++    min-width: 0;
++}
++
++.syncTitle {
++    color: var(--color-fg);
++    font-size: var(--text-sm);
++    font-weight: var(--weight-semibold);
++}
++
++.syncDesc {
++    color: var(--color-muted);
++    font-size: var(--text-xs);
++    line-height: var(--leading-snug);
++}
++
++.syncCredentials {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-2) var(--space-4);
++}
++
++.syncField {
++    display: inline-flex;
++    align-items: center;
++    gap: var(--space-2);
++}
++
++.syncFieldLabel {
++    color: var(--color-muted);
++    font-size: var(--text-xs);
++}
++
++.syncValue {
++    display: inline-flex;
++    align-items: center;
++    gap: 6px;
++    padding: 4px 8px;
++    border: none;
++    border-radius: var(--radius-sm);
++    background: var(--color-surface-2);
++    color: var(--color-fg);
++    font: inherit;
++    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
++    font-size: var(--text-xs);
++    cursor: pointer;
++}
++
++.syncValue:hover {
++    background: var(--color-raised, var(--color-surface-2));
++}
++
++.syncValue svg {
++    width: 12px;
++    height: 12px;
++    color: var(--color-muted);
++}
++
++.syncActions {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-2);
++    margin-inline-start: auto;
++}
+diff --git a/src/features/library/LocalFilesTab.tsx b/src/features/library/LocalFilesTab.tsx
+index 59e09cb..5ac7eaa 100644
+--- a/src/features/library/LocalFilesTab.tsx
++++ b/src/features/library/LocalFilesTab.tsx
+@@ -1,16 +1,20 @@
+-import { FolderOpen } from 'lucide-react';
+-import { useEffect } from 'react';
++import { FolderOpen, LayoutGrid, ListMusic } from 'lucide-react';
++import { useEffect, useMemo } from 'react';
+ import { Trans, useTranslation } from 'react-i18next';
++import { groupLocalAlbums } from '@/engine/local/albums';
+ import { chooseLocalFolder, initLocalFiles, loadSavedFolder } from '@/engine/local/library';
+ import { localFilesSupport } from '@/engine/local/support';
++import { LocalAlbumCard } from '@/features/local-album/LocalAlbumCard';
+ import { CollectionActions, NoMatches, usePlayCollection } from '@/features/shared';
+ import { i18n } from '@/i18n';
+ import { errorMessage } from '@/lib/error';
+ import { getTrackArtists } from '@/lib/track';
+ import { useLocalFiles } from '@/stores/localFiles';
+-import { Button, EmptyState, Spinner, TextLink, toast } from '@/ui';
++import { Button, EmptyState, MediaGrid, Spinner, TextLink, ToggleGroup, toast } from '@/ui';
++import { DesktopSyncPanel } from './DesktopSyncPanel';
+ import styles from './Library.module.css';
+ import { LocalTrackList } from './LocalTrackList';
++import { useLocalView } from './localView';
+ import { matchQuery } from './matchQuery';
+ 
+ const SOURCE = { key: 'local-files' };
+@@ -46,39 +50,48 @@ function LocalFiles({ query }: { query: string }) {
+     const { t } = useTranslation();
+     const { status, folder, tracks: all } = useLocalFiles();
+     const tracks = all.filter((track) => matchQuery(query, track.title, getTrackArtists(track), track.album?.title));
++    const albums = useMemo(() => groupLocalAlbums(all), [all]);
++    const shownAlbums = albums.filter((album) =>
++        matchQuery(query, album.title, album.artist.name, ...album.tracks.map((track) => track.title))
++    );
+     const playback = usePlayCollection(SOURCE, () => tracks);
++    const [view, setView] = useLocalView();
+ 
+     useEffect(() => {
+         report(initLocalFiles());
+     }, []);
+ 
+-    if (status === 'idle') return null;
++    if (status === 'idle') return <DesktopSyncPanel />;
+     if (status === 'empty' || status === 'locked' || (status === 'ready' && !all.length))
+         return (
+-            <EmptyState
+-                icon={<FolderOpen />}
+-                title={
+-                    status === 'ready'
+-                        ? t('library.local.noAudioFiles', { folder })
+-                        : t('library.local.playFromDevice')
+-                }
+-                description={t('library.local.selectDescription')}
+-                action={
+-                    status === 'locked' ? (
+-                        <Button variant="primary" onClick={() => report(loadSavedFolder())}>
+-                            {t('library.local.loadFolder', { folder })}
+-                        </Button>
+-                    ) : (
+-                        <Button variant="primary" onClick={choose}>
+-                            {status === 'ready' ? t('library.local.changeFolder') : t('library.local.selectFolder')}
+-                        </Button>
+-                    )
+-                }
+-            />
++            <>
++                <DesktopSyncPanel />
++                <EmptyState
++                    icon={<FolderOpen />}
++                    title={
++                        status === 'ready'
++                            ? t('library.local.noAudioFiles', { folder })
++                            : t('library.local.playFromDevice')
++                    }
++                    description={t('library.local.selectDescription')}
++                    action={
++                        status === 'locked' ? (
++                            <Button variant="primary" onClick={() => report(loadSavedFolder())}>
++                                {t('library.local.loadFolder', { folder })}
++                            </Button>
++                        ) : (
++                            <Button variant="primary" onClick={choose}>
++                                {status === 'ready' ? t('library.local.changeFolder') : t('library.local.selectFolder')}
++                            </Button>
++                        )
++                    }
++                />
++            </>
+         );
+ 
+     return (
+         <>
++            <DesktopSyncPanel />
+             <div className={styles.listActions}>
+                 <CollectionActions playback={playback} playLabel={t('common.actions.play')}>
+                     <Button onClick={choose} disabled={status === 'scanning'}>
+@@ -89,8 +102,33 @@ function LocalFiles({ query }: { query: string }) {
+                     {status === 'scanning' && <Spinner size="sm" />}
+                     {t('library.local.summary', { folder, count: all.length })}
+                 </span>
++                <ToggleGroup
++                    label={t('library.local.view')}
++                    size="sm"
++                    value={view}
++                    onChange={setView}
++                    className={styles.viewToggle}
++                    items={[
++                        { value: 'albums', label: t('library.local.albumsView'), icon: <LayoutGrid /> },
++                        { value: 'songs', label: t('library.local.songsView'), icon: <ListMusic /> },
++                    ]}
++                />
+             </div>
+-            {tracks.length ? <LocalTrackList tracks={tracks} source={SOURCE} /> : status === 'ready' && <NoMatches />}
++            {view === 'albums' ? (
++                shownAlbums.length ? (
++                    <MediaGrid>
++                        {shownAlbums.map((album) => (
++                            <LocalAlbumCard key={album.id} album={album} />
++                        ))}
++                    </MediaGrid>
++                ) : (
++                    <NoMatches />
++                )
++            ) : tracks.length ? (
++                <LocalTrackList tracks={tracks} source={SOURCE} />
++            ) : (
++                status === 'ready' && <NoMatches />
++            )}
+         </>
+     );
+ }
+diff --git a/src/features/library/LocalTrackList.tsx b/src/features/library/LocalTrackList.tsx
+index b7a1b39..6b994ff 100644
+--- a/src/features/library/LocalTrackList.tsx
++++ b/src/features/library/LocalTrackList.tsx
+@@ -1,6 +1,6 @@
+ import { useTranslation } from 'react-i18next';
+ import type { Track } from '@/engine/types';
+-import { coverSrc, playTracksFrom, type PlaySource } from '@/features/shared';
++import { coverSrc, playTracksFrom, TrackMenu, type PlaySource } from '@/features/shared';
+ import { formatTime } from '@/lib/format';
+ import { getTrackArtists } from '@/lib/track';
+ import { usePlayer } from '@/stores/player';
+@@ -35,6 +35,7 @@ export function LocalTrackList({ tracks, source }: LocalTrackListProps) {
+                     active={track.id === currentId}
+                     playing={track.id === currentId && playing}
+                     onPlay={() => play(track, index)}
++                    renderMenu={() => <TrackMenu track={track} />}
+                 />
+             ))}
+         </TrackList>
+diff --git a/src/features/library/localView.ts b/src/features/library/localView.ts
+new file mode 100644
+index 0000000..2c38ae6
+--- /dev/null
++++ b/src/features/library/localView.ts
+@@ -0,0 +1,16 @@
++import { useState } from 'react';
++
++export type LocalView = 'albums' | 'songs';
++
++const KEY = 'libraryLocalFilesView';
++
++const read = (): LocalView => (localStorage.getItem(KEY) === 'songs' ? 'songs' : 'albums');
++
++export function useLocalView(): [LocalView, (view: LocalView) => void] {
++    const [view, setView] = useState(read);
++    const update = (next: LocalView) => {
++        localStorage.setItem(KEY, next);
++        setView(next);
++    };
++    return [view, update];
++}
+diff --git a/src/features/local-album/LocalAlbum.module.css b/src/features/local-album/LocalAlbum.module.css
+new file mode 100644
+index 0000000..6f982de
+--- /dev/null
++++ b/src/features/local-album/LocalAlbum.module.css
+@@ -0,0 +1,28 @@
++.disc + .disc {
++    margin-top: var(--space-6);
++}
++
++.discTitle {
++    display: flex;
++    align-items: center;
++    gap: var(--space-2);
++    margin-bottom: var(--space-2);
++    color: var(--color-muted);
++    font-size: var(--text-sm);
++    font-weight: var(--weight-semibold);
++}
++
++.discTitle svg {
++    width: var(--icon-sm);
++    height: var(--icon-sm);
++}
++
++.shelves {
++    margin-top: var(--space-12);
++}
++
++.sectionTitle {
++    margin-bottom: var(--space-4);
++    font-size: var(--text-xl);
++    font-weight: var(--weight-bold);
++}
+diff --git a/src/features/local-album/LocalAlbumCard.tsx b/src/features/local-album/LocalAlbumCard.tsx
+new file mode 100644
+index 0000000..40318ee
+--- /dev/null
++++ b/src/features/local-album/LocalAlbumCard.tsx
+@@ -0,0 +1,35 @@
++import { useTranslation } from 'react-i18next';
++import type { LocalAlbum } from '@/engine/local/albums';
++import { localAlbumPath } from '@/engine/local/albums';
++import { usePlayCollection } from '@/features/shared';
++import { yearOf } from '@/lib/format';
++import { useSetting } from '@/stores/settings';
++import { MediaCard } from '@/ui';
++
++const SEPARATOR = ' ΓÇó ';
++
++export function LocalAlbumCard({ album }: { album: LocalAlbum }) {
++    const { t } = useTranslation();
++    const compact = useSetting('compactAlbumCards');
++    const playback = usePlayCollection({ key: `local-album:${album.id}` }, () => album.tracks);
++    const year = yearOf(album.releaseDate);
++    const subtitle = [
++        album.artist.name,
++        year ? String(year) : null,
++        t('common.entities.track', { count: album.tracks.length }),
++    ]
++        .filter(Boolean)
++        .join(SEPARATOR);
++
++    return (
++        <MediaCard
++            title={album.title}
++            subtitle={subtitle}
++            cover={album.cover}
++            href={localAlbumPath(album.id)}
++            compact={compact}
++            onPlay={playback.toggle}
++            isPlaying={playback.playing}
++        />
++    );
++}
+diff --git a/src/features/local-album/LocalAlbumTracks.tsx b/src/features/local-album/LocalAlbumTracks.tsx
+new file mode 100644
+index 0000000..129ae73
+--- /dev/null
++++ b/src/features/local-album/LocalAlbumTracks.tsx
+@@ -0,0 +1,74 @@
++import { Disc3 } from 'lucide-react';
++import { useTranslation } from 'react-i18next';
++import type { LocalAlbum } from '@/engine/local/albums';
++import type { Track } from '@/engine/types';
++import { playTracksFrom, TrackMenu, trackTitle, type PlaySource } from '@/features/shared';
++import { formatTime } from '@/lib/format';
++import { getTrackArtists } from '@/lib/track';
++import { usePlayer } from '@/stores/player';
++import { TrackList, TrackRow } from '@/ui';
++import styles from './LocalAlbum.module.css';
++
++const groupByDisc = (tracks: readonly Track[]): [number, Track[]][] => {
++    const discs = new Map<number, Track[]>();
++    for (const track of tracks) {
++        const disc = track.discNumber > 0 ? track.discNumber : 1;
++        discs.set(disc, [...(discs.get(disc) ?? []), track]);
++    }
++    return [...discs];
++};
++
++export function LocalAlbumTracks({ album }: { album: LocalAlbum }) {
++    const { t } = useTranslation();
++    const currentId = usePlayer((state) => state.track?.id ?? null);
++    const playing = usePlayer((state) => state.status === 'playing' || state.status === 'loading');
++    const source: PlaySource = { key: `local-album:${album.id}` };
++
++    const play = (track: Track) => {
++        if (track.id === currentId) {
++            void usePlayer.getState().togglePlay();
++            return;
++        }
++        const index = album.tracks.findIndex((item) => item.id === track.id);
++        void playTracksFrom(album.tracks, Math.max(0, index), source);
++    };
++
++    const renderTrack = (track: Track, index: number) => (
++        <TrackRow
++            key={track.id}
++            title={trackTitle(track)}
++            index={track.trackNumber > 0 ? track.trackNumber : index + 1}
++            artists={getTrackArtists(track)}
++            duration={track.duration ? formatTime(track.duration) : ''}
++            active={track.id === currentId}
++            playing={track.id === currentId && playing}
++            onPlay={() => play(track)}
++            renderMenu={() => <TrackMenu track={track} />}
++        />
++    );
++
++    const discs = groupByDisc(album.tracks);
++    if (discs.length < 2) {
++        return (
++            <TrackList label={album.title}>
++                {album.tracks.map((track, index) => renderTrack(track, index))}
++            </TrackList>
++        );
++    }
++
++    return (
++        <>
++            {discs.map(([disc, tracks]) => (
++                <section key={disc} className={styles.disc} aria-label={t('catalog.album.disc', { number: disc })}>
++                    <h3 className={styles.discTitle}>
++                        <Disc3 aria-hidden="true" />
++                        {t('catalog.album.disc', { number: disc })}
++                    </h3>
++                    <TrackList label={t('catalog.album.discLabel', { title: album.title, number: disc })}>
++                        {tracks.map((track, index) => renderTrack(track, index))}
++                    </TrackList>
++                </section>
++            ))}
++        </>
++    );
++}
+diff --git a/src/features/local-album/index.tsx b/src/features/local-album/index.tsx
+new file mode 100644
+index 0000000..ed39ddc
+--- /dev/null
++++ b/src/features/local-album/index.tsx
+@@ -0,0 +1,94 @@
++import { Disc3 } from 'lucide-react';
++import { useEffect, useMemo, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import { useParams } from 'wouter';
++import type { LocalAlbum } from '@/engine/local/albums';
++import { groupLocalAlbums } from '@/engine/local/albums';
++import { initLocalFiles } from '@/engine/local/library';
++import { CollectionActions, usePageAccent, usePlayCollection } from '@/features/shared';
++import { formatDuration, totalDuration, yearOf } from '@/lib/format';
++import { useLocalFiles } from '@/stores/localFiles';
++import { ButtonLink, EmptyState, MediaGrid, PageHeader, PageSkeleton } from '@/ui';
++import { LocalAlbumCard } from './LocalAlbumCard';
++import styles from './LocalAlbum.module.css';
++import { LocalAlbumTracks } from './LocalAlbumTracks';
++
++function LocalAlbumView({ album, albums }: { album: LocalAlbum; albums: LocalAlbum[] }) {
++    const { t } = useTranslation();
++    const playback = usePlayCollection({ key: `local-album:${album.id}` }, () => album.tracks);
++    usePageAccent(album.cover);
++
++    const year = yearOf(album.releaseDate);
++    const artistKey = album.artist.name.trim().toLowerCase();
++    const related = albums.filter(
++        (item) => item.id !== album.id && item.artist.name.trim().toLowerCase() === artistKey
++    );
++
++    return (
++        <>
++            <title>{t('catalog.track.documentTitle', { title: album.title, artist: album.artist.name })}</title>
++            <PageHeader
++                title={album.title}
++                type={t('library.localAlbum.type')}
++                cover={album.cover}
++                meta={[
++                    album.artist.name,
++                    year ? String(year) : null,
++                    t('common.entities.track', { count: album.tracks.length }),
++                    formatDuration(totalDuration(album.tracks)),
++                ]}
++                actions={
++                    <CollectionActions
++                        playback={playback}
++                        playLabel={t('catalog.album.play')}
++                        disabled={!album.tracks.length}
++                    />
++                }
++            />
++            <LocalAlbumTracks album={album} />
++            {related.length > 0 && (
++                <section className={styles.shelves}>
++                    <h2 className={styles.sectionTitle}>
++                        {t('library.localAlbum.moreFrom', { artist: album.artist.name })}
++                    </h2>
++                    <MediaGrid>
++                        {related.map((item) => (
++                            <LocalAlbumCard key={item.id} album={item} />
++                        ))}
++                    </MediaGrid>
++                </section>
++            )}
++        </>
++    );
++}
++
++export default function LocalAlbumPage() {
++    const { t } = useTranslation();
++    const { id = '' } = useParams<{ id: string }>();
++    const { status, tracks } = useLocalFiles();
++    const [loadFailed, setLoadFailed] = useState(false);
++
++    useEffect(() => {
++        void initLocalFiles().catch(() => setLoadFailed(true));
++    }, []);
++
++    const albums = useMemo(() => groupLocalAlbums(tracks), [tracks]);
++    const album = albums.find((item) => item.id === id);
++
++    if (album) return <LocalAlbumView key={album.id} album={album} albums={albums} />;
++
++    if (status === 'idle' || (status === 'scanning' && !loadFailed && !tracks.length)) return <PageSkeleton />;
++
++    return (
++        <EmptyState
++            icon={<Disc3 />}
++            title={t('library.localAlbum.notFound.title')}
++            description={t('library.localAlbum.notFound.description')}
++            action={
++                <ButtonLink href="/library" variant="primary">
++                    {t('library.localAlbum.openLibrary')}
++                </ButtonLink>
++            }
++        />
++    );
++}
+diff --git a/src/features/player/NowPlaying.tsx b/src/features/player/NowPlaying.tsx
+index d3f747e..e4b2bfa 100644
+--- a/src/features/player/NowPlaying.tsx
++++ b/src/features/player/NowPlaying.tsx
+@@ -120,7 +120,7 @@ function MediaSection({ track, cover, className, controlsClassName, idle, onExit
+             <div className={clsx(styles.controls, controlsClassName)} data-idle-hold="">
+                 <SeekBar />
+                 <div className={styles.buttons}>
+-                    <LikeButton kind="track" item={track} size="md" />
++                    {track.source.type !== 'local' && <LikeButton kind="track" item={track} size="md" />}
+                     <TransportControls size="lg" />
+                     <AddToPlaylistButton track={track} />
+                 </div>
+diff --git a/src/features/player/PlayerActions.tsx b/src/features/player/PlayerActions.tsx
+index 9720dab..d8f0ca1 100644
+--- a/src/features/player/PlayerActions.tsx
++++ b/src/features/player/PlayerActions.tsx
+@@ -112,9 +112,9 @@ function DownloadControl({ track }: { track: Track }) {
+ export function TrackActions({ track }: { track: Track }) {
+     return (
+         <>
+-            <LikeButton kind="track" item={track} />
++            {track.source.type !== 'local' && <LikeButton kind="track" item={track} />}
+             <AddToPlaylistButton track={track} size="sm" />
+-            <DownloadButton track={track} />
++            {track.source.type !== 'local' && <DownloadButton track={track} />}
+         </>
+     );
+ }
+diff --git a/src/features/player/PlayerBar.tsx b/src/features/player/PlayerBar.tsx
+index 35dc2bd..ff46e3d 100644
+--- a/src/features/player/PlayerBar.tsx
++++ b/src/features/player/PlayerBar.tsx
+@@ -53,7 +53,7 @@ export function PlayerBar() {
+             </div>
+             <div className={styles.mobileActions}>
+                 <PartyButton />
+-                <LikeButton kind="track" item={track} />
++                {track.source.type !== 'local' && <LikeButton kind="track" item={track} />}
+                 <PanelToggle view="lyrics" />
+                 <AddToPlaylistButton track={track} size="sm" />
+                 <SleepTimerButton />
+diff --git a/src/features/queue/QueuePanel.tsx b/src/features/queue/QueuePanel.tsx
+index 2a4dde6..10a045a 100644
+--- a/src/features/queue/QueuePanel.tsx
++++ b/src/features/queue/QueuePanel.tsx
+@@ -31,8 +31,9 @@ function RadioToggle() {
+             aria-pressed={radio}
+             onClick={() => {
+                 const player = usePlayer.getState();
++                const seed = player.track && player.track.source.type !== 'local' ? [player.track] : [];
+                 if (radio) player.disableRadio();
+-                else void player.enableRadio(player.track ? [player.track] : []);
++                else void player.enableRadio(seed);
+             }}
+         />
+     );
+@@ -43,6 +44,7 @@ export function QueuePanel() {
+     const items = useQueue((state) => state.items);
+     const tracks = items.map((item) => item.track);
+     const empty = items.length === 0;
++    const downloadable = tracks.some((track) => track.source.type !== 'local');
+     return (
+         <>
+             <PanelHeader
+@@ -57,18 +59,22 @@ export function QueuePanel() {
+                         <RadioToggle />
+                         {!empty && (
+                             <>
+-                                <IconButton
+-                                    label={t('player.queue.download')}
+-                                    icon={<Download />}
+-                                    size="sm"
+-                                    onClick={() => downloadTracks(tracks)}
+-                                />
+-                                <IconButton
+-                                    label={t('player.queue.likeAll')}
+-                                    icon={<Heart />}
+-                                    size="sm"
+-                                    onClick={() => likeTracks(tracks)}
+-                                />
++                                {downloadable && (
++                                    <>
++                                        <IconButton
++                                            label={t('player.queue.download')}
++                                            icon={<Download />}
++                                            size="sm"
++                                            onClick={() => downloadTracks(tracks)}
++                                        />
++                                        <IconButton
++                                            label={t('player.queue.likeAll')}
++                                            icon={<Heart />}
++                                            size="sm"
++                                            onClick={() => likeTracks(tracks)}
++                                        />
++                                    </>
++                                )}
+                                 <IconButton
+                                     label={t('player.queue.addToPlaylist')}
+                                     icon={<ListPlus />}
+diff --git a/src/features/recent/index.tsx b/src/features/recent/index.tsx
+index 81e648d..b9a4c20 100644
+--- a/src/features/recent/index.tsx
++++ b/src/features/recent/index.tsx
+@@ -1,10 +1,13 @@
+ import { History, Trash2 } from 'lucide-react';
++import { useMemo } from 'react';
+ import { useTranslation } from 'react-i18next';
++import { hydrateLocalTracks } from '@/engine/local/hydrate';
+ import { ConnectedTrackList } from '@/features/shared';
+ import { i18n } from '@/i18n';
+ import { formatTime } from '@/i18n/format';
+ import { errorMessage } from '@/lib/error';
+ import { useLibrary } from '@/stores/library';
++import { useLocalFiles } from '@/stores/localFiles';
+ import { Button, confirm, EmptyState, PageHeader, Section, toast, TrackListSkeleton } from '@/ui';
+ import { groupByDay, type DayGroup } from './groupByDay';
+ import styles from './Recent.module.css';
+@@ -60,7 +63,14 @@ export default function RecentPage() {
+     const { t } = useTranslation();
+     const loaded = useLibrary((state) => state.loaded);
+     const history = useLibrary((state) => state.history);
+-    const groups = groupByDay(history);
++    const localTracks = useLocalFiles((state) => state.tracks);
++    const localReady = useLocalFiles((state) => state.status === 'ready');
++    // Re-attach live local files so tracks played from the local library stay playable here.
++    const groups = useMemo(() => {
++        const grouped = groupByDay(history);
++        if (!localReady) return grouped;
++        return grouped.map((group) => ({ ...group, tracks: hydrateLocalTracks(group.tracks, localTracks) }));
++    }, [history, localReady, localTracks]);
+ 
+     return (
+         <>
+diff --git a/src/features/shared/CollectionMenuItems.tsx b/src/features/shared/CollectionMenuItems.tsx
+index b5f7ceb..64f6a9d 100644
+--- a/src/features/shared/CollectionMenuItems.tsx
++++ b/src/features/shared/CollectionMenuItems.tsx
+@@ -78,9 +78,15 @@ export function CollectionMenuItems({
+                 <MenuItem
+                     icon={<Download />}
+                     onSelect={() =>
+-                        void withTracks(load, (tracks) =>
+-                            useDownloads.getState().downloadCollection(plan(tracks), { cover })
+-                        )()
++                        void withTracks(load, (tracks) => {
++                            // Local files are already on disk; only stream catalog tracks.
++                            const eligible = tracks.filter((track) => track.source.type !== 'local');
++                            if (!eligible.length) {
++                                toast.warning(i18n.t('shared.offline.nothingEligible'));
++                                return;
++                            }
++                            return useDownloads.getState().downloadCollection(plan(eligible), { cover });
++                        })()
+                     }
+                 >
+                     {t('common.actions.download')}
+diff --git a/src/features/shared/ConnectedTrackRow.tsx b/src/features/shared/ConnectedTrackRow.tsx
+index f17cab4..1e074bf 100644
+--- a/src/features/shared/ConnectedTrackRow.tsx
++++ b/src/features/shared/ConnectedTrackRow.tsx
+@@ -56,7 +56,7 @@ function RowActions({ track, sortHandle }: { track: Track; sortHandle?: Sortable
+                     <GripVertical />
+                 </button>
+             )}
+-            <LikeButton kind="track" item={track} className={styles.like} />
++            {track.source.type !== 'local' && <LikeButton kind="track" item={track} className={styles.like} />}
+         </>
+     );
+ }
+diff --git a/src/features/shared/SelectionBar.tsx b/src/features/shared/SelectionBar.tsx
+index 38bcf87..4787612 100644
+--- a/src/features/shared/SelectionBar.tsx
++++ b/src/features/shared/SelectionBar.tsx
+@@ -14,6 +14,7 @@ export function SelectionBar() {
+     const { t } = useTranslation();
+     const tracks = useSelection(useShallow((state) => selectedTracksOf(state.tracks, state.selected)));
+     if (!tracks.length) return null;
++    const hasCatalogTracks = tracks.some((track) => track.source.type !== 'local');
+ 
+     return (
+         <div role="toolbar" aria-label={t('shared.selection.label')} className={styles.bar}>
+@@ -30,12 +31,16 @@ export function SelectionBar() {
+                 <Button size="sm" pill icon={<ListPlus />} onClick={() => openAddToPlaylist(tracks)}>
+                     {t('common.actions.addToPlaylist')}
+                 </Button>
+-                <Button size="sm" pill icon={<Download />} onClick={() => void downloadTracks(tracks)}>
+-                    {t('common.actions.download')}
+-                </Button>
+-                <Button size="sm" pill icon={<Heart />} onClick={() => void likeTracks(tracks)}>
+-                    {t('common.actions.like')}
+-                </Button>
++                {hasCatalogTracks && (
++                    <>
++                        <Button size="sm" pill icon={<Download />} onClick={() => void downloadTracks(tracks)}>
++                            {t('common.actions.download')}
++                        </Button>
++                        <Button size="sm" pill icon={<Heart />} onClick={() => void likeTracks(tracks)}>
++                            {t('common.actions.like')}
++                        </Button>
++                    </>
++                )}
+             </div>
+             <Button size="sm" pill variant="ghost" icon={<X />} onClick={clearSelection}>
+                 {t('shared.selection.clear')}
+diff --git a/src/features/shared/TrackMenu.tsx b/src/features/shared/TrackMenu.tsx
+index 3f69520..75e849a 100644
+--- a/src/features/shared/TrackMenu.tsx
++++ b/src/features/shared/TrackMenu.tsx
+@@ -103,16 +103,21 @@ function QueueItems({ tracks }: { tracks: readonly Track[] }) {
+ 
+ function BulkTrackMenu({ tracks, onRemove }: { tracks: readonly Track[]; onRemove?: RemoveTracks }) {
+     const { t } = useTranslation();
++    const catalog = tracks.some((track) => track.source.type !== 'local');
+     return (
+         <>
+             <MenuLabel>{t('shared.selection.count', { count: tracks.length })}</MenuLabel>
+             <QueueItems tracks={tracks} />
+-            <MenuItem icon={<Heart />} onSelect={() => void likeTracks(tracks)}>
+-                {t('shared.menu.likeAll')}
+-            </MenuItem>
+-            <MenuItem icon={<Download />} onSelect={() => void downloadTracks(tracks)}>
+-                {t('common.actions.download')}
+-            </MenuItem>
++            {catalog && (
++                <>
++                    <MenuItem icon={<Heart />} onSelect={() => void likeTracks(tracks)}>
++                        {t('shared.menu.likeAll')}
++                    </MenuItem>
++                    <MenuItem icon={<Download />} onSelect={() => void downloadTracks(tracks)}>
++                        {t('common.actions.download')}
++                    </MenuItem>
++                </>
++            )}
+             {onRemove && <RemoveFromPlaylistItem onSelect={() => onRemove(tracks)} />}
+         </>
+     );
+@@ -248,8 +253,24 @@ function BlockItems({ track }: { track: Track }) {
+ }
+ 
+ export function TrackMenu({ track, selection, onRemove }: TrackMenuProps) {
++    const { t } = useTranslation();
+     if (selection && selection.length > 1) return <BulkTrackMenu tracks={selection} onRemove={onRemove} />;
+ 
++    // Local files live outside the catalog and the account library: only queue,
++    // playlist and info actions apply.
++    if (track.source.type === 'local') {
++        return (
++            <>
++                <QueueItems tracks={[track]} />
++                {onRemove && <RemoveFromPlaylistItem onSelect={() => onRemove([track])} />}
++                <MenuSeparator />
++                <MenuItem icon={<Info />} onSelect={() => openTrackInfo(track)}>
++                    {t('shared.menu.trackInfo')}
++                </MenuItem>
++            </>
++        );
++    }
++
+     return (
+         <>
+             <PlaybackItems track={track} />
+diff --git a/src/features/shared/actions.ts b/src/features/shared/actions.ts
+index d424bfe..0b5db04 100644
+--- a/src/features/shared/actions.ts
++++ b/src/features/shared/actions.ts
+@@ -52,11 +52,16 @@ export const startRadio = async (track: Track): Promise<void> => {
+     });
+ };
+ 
++// Local files are already on disk and have no catalog id to fetch or like.
++const catalogTracks = (tracks: readonly Track[]): Track[] =>
++    tracks.filter((track) => track.source.type !== 'local');
++
+ export const downloadTracks = async (tracks: readonly Track[]): Promise<void> => {
+     const { downloadTrack, downloadCollection } = useDownloads.getState();
+-    const [first] = tracks;
++    const eligible = catalogTracks(tracks);
++    const [first] = eligible;
+     if (!first) return;
+-    await (tracks.length === 1 ? downloadTrack(first) : downloadCollection(queuePlan(tracks)));
++    await (eligible.length === 1 ? downloadTrack(first) : downloadCollection(queuePlan(eligible)));
+ };
+ 
+ export const copyLink = async (path: string): Promise<void> => {
+@@ -100,7 +105,9 @@ export const toggleLike = async <K extends FavoriteKind>(kind: K, item: Favorite
+ };
+ 
+ export const likeTracks = async (tracks: readonly Track[]): Promise<void> => {
+-    const fresh = await addFavorites('track', tracks);
++    const eligible = catalogTracks(tracks);
++    if (!eligible.length) return;
++    const fresh = await addFavorites('track', eligible);
+     fresh.forEach((track) => loveOnLike(track, SCROBBLERS, reportScrobble));
+     toast.success(fresh.length ? likedMessage(fresh) : i18n.t('shared.actions.alreadyLiked'));
+ };
+diff --git a/src/features/shared/loaders.ts b/src/features/shared/loaders.ts
+index 3781903..5399eb4 100644
+--- a/src/features/shared/loaders.ts
++++ b/src/features/shared/loaders.ts
+@@ -1,4 +1,5 @@
+ import { getAlbum } from '@/engine/api/catalog';
++import { resolveLocalTracks } from '@/engine/local/playlists';
+ import { refreshSmartPlaylist } from '@/engine/smartplaylists/refresh';
+ import { getPlaylist } from '@/engine/storage/playlists';
+ import type { Album, Track, UserPlaylist } from '@/engine/types';
+@@ -7,5 +8,7 @@ export const loadAlbumTracks = async (album: Pick<Album, 'id'>): Promise<Track[]
+ 
+ export const loadUserPlaylistTracks = async (playlist: Pick<UserPlaylist, 'id'>): Promise<Track[]> => {
+     const stored = await getPlaylist(playlist.id);
+-    return stored ? (await refreshSmartPlaylist(stored)).tracks : [];
++    if (!stored) return [];
++    const resolved = await refreshSmartPlaylist(stored);
++    return resolveLocalTracks(resolved.tracks);
+ };
+diff --git a/src/features/shared/playlistImport/runImport.ts b/src/features/shared/playlistImport/runImport.ts
+index ccb346f..cb8b8e1 100644
+--- a/src/features/shared/playlistImport/runImport.ts
++++ b/src/features/shared/playlistImport/runImport.ts
+@@ -9,6 +9,7 @@ import {
+     type PlaylistFormat,
+     type ProgressHandler,
+ } from '@/engine/import';
++import { readyLocalTracks } from '@/engine/local/library';
+ import type { PlaylistLink, Track } from '@/engine/types';
+ import { i18n } from '@/i18n';
+ import { formatList } from '@/i18n/format';
+@@ -61,7 +62,16 @@ export const runImport = async (
+         const result = await importPlaylistFile(kind, text, { onProgress, signal });
+         return { tracks: result.tracks, missing: result.missingTracks, failed: result.failed, librarySummary: null };
+     }
+-    const result = await importCsv(text, { onProgress, signal, strictArtistMatch: true, strictAlbumMatch });
++    // CSV imports search the scanned local folder as well (except Liked Tracks,
++    // which only accepts catalog tracks). Waits for a running local scan.
++    const localTracks = toLiked ? [] : await readyLocalTracks();
++    const result = await importCsv(text, {
++        onProgress,
++        signal,
++        strictArtistMatch: true,
++        strictAlbumMatch,
++        localTracks,
++    });
+     const missing = result.missingItems.map((item) => ({
+         title: item.title,
+         artist: item.artist,
+diff --git a/src/features/userplaylist/PlaylistActions.tsx b/src/features/userplaylist/PlaylistActions.tsx
+index 2dba37b..d42e575 100644
+--- a/src/features/userplaylist/PlaylistActions.tsx
++++ b/src/features/userplaylist/PlaylistActions.tsx
+@@ -141,6 +141,7 @@ export function PlaylistActions({ playlist, tracks, owned, sort, onSortChange }:
+     const playback = usePlayCollection(source, () => tracks);
+     const path = userPlaylistPath(playlist.id);
+     const empty = !tracks.length;
++    const downloadable = tracks.filter((track) => track.source.type !== 'local');
+     const checking = useLinkCheck((state) => state.checking === playlist.id);
+ 
+     const remove = async () => {
+@@ -152,10 +153,15 @@ export function PlaylistActions({ playlist, tracks, owned, sort, onSortChange }:
+             playback={playback}
+             playLabel={t('common.actions.play')}
+             disabled={empty}
+-            onDownload={() =>
+-                void useDownloads
+-                    .getState()
+-                    .downloadCollection(playlistPlan(playlist.name, tracks, playlist.id), { cover: playlist.cover })
++            onDownload={
++                downloadable.length
++                    ? () =>
++                          void useDownloads
++                              .getState()
++                              .downloadCollection(playlistPlan(playlist.name, downloadable, playlist.id), {
++                                  cover: playlist.cover,
++                              })
++                    : undefined
+             }
+             menu={
+                 (owned || offlineSupported) && (
+diff --git a/src/features/userplaylist/RecommendedTracks.tsx b/src/features/userplaylist/RecommendedTracks.tsx
+index 3e6658b..31e8683 100644
+--- a/src/features/userplaylist/RecommendedTracks.tsx
++++ b/src/features/userplaylist/RecommendedTracks.tsx
+@@ -74,13 +74,14 @@ function RecommendationList({ playlist, query, tracks }: RecommendationListProps
+ export function RecommendedTracks({ playlist }: { playlist: UserPlaylist }) {
+     const { t } = useTranslation();
+     const [round, setRound] = useState(0);
+-    const seeds = playlist.tracks;
++    // Local files have no catalog id; only use streaming tracks as recommendation seeds.
++    const seeds = playlist.tracks.filter((track) => track.source.type !== 'local');
+     const query = useQuery(seeds.length ? `playlist-recs:${playlist.id}:${round}` : null, () =>
+         recommendedTracks(seeds, { limit: 20, skipCache: round > 0 })
+     );
+     if (!seeds.length) return null;
+ 
+-    const inPlaylist = new Set(seeds.map((track) => track.id));
++    const inPlaylist = new Set(playlist.tracks.map((track) => track.id));
+     const tracks = (query.data ?? []).filter((track) => !inPlaylist.has(track.id));
+     return (
+         <Section
+diff --git a/src/features/userplaylist/usePlaylistData.ts b/src/features/userplaylist/usePlaylistData.ts
+index 457be19..6fdff75 100644
+--- a/src/features/userplaylist/usePlaylistData.ts
++++ b/src/features/userplaylist/usePlaylistData.ts
+@@ -1,10 +1,12 @@
+ import { useEffect, useState } from 'react';
+ import { getPublicPlaylist } from '@/engine/accounts/profile';
++import { resolveLocalTracks } from '@/engine/local/playlists';
+ import { refreshSmartPlaylist } from '@/engine/smartplaylists/refresh';
+ import { getPlaylist } from '@/engine/storage/playlists';
+ import type { Id, UserPlaylist } from '@/engine/types';
+ import { toError } from '@/lib/error';
+ import { useLibrary } from '@/stores/library';
++import { useLocalFiles } from '@/stores/localFiles';
+ 
+ type PlaylistData =
+     | { status: 'loading' }
+@@ -16,7 +18,15 @@ type Loaded = { id: Id; version: string | null; data: PlaylistData };
+ 
+ const load = async (id: Id): Promise<PlaylistData> => {
+     const local = await getPlaylist(id);
+-    if (local) return { status: 'ready', playlist: await refreshSmartPlaylist(local), owned: true };
++    if (local) {
++        const playlist = await refreshSmartPlaylist(local);
++        // Re-attach live local files (audio URL, cover, probe) before rendering/playing.
++        return {
++            status: 'ready',
++            playlist: { ...playlist, tracks: await resolveLocalTracks(playlist.tracks) },
++            owned: true,
++        };
++    }
+     const remote = await getPublicPlaylist(id);
+     return remote ? { status: 'ready', playlist: remote, owned: false } : { status: 'missing' };
+ };
+@@ -26,6 +36,9 @@ export function usePlaylistData(id: Id): [PlaylistData, (playlist: UserPlaylist)
+         const playlist = state.playlists.find((item) => item.id === id);
+         return playlist ? `${playlist.updatedAt}:${playlist.shared?.rev ?? ''}` : null;
+     });
++    // Reload once a local folder scan becomes ready so local tracks hydrating
++    // after a locked scan turn playable without a manual refresh.
++    const localTracks = useLocalFiles((state) => (state.status === 'ready' ? state.tracks : null));
+     const [loaded, setLoaded] = useState<Loaded | null>(null);
+     const [attempt, setAttempt] = useState(0);
+ 
+@@ -38,7 +51,7 @@ export function usePlaylistData(id: Id): [PlaylistData, (playlist: UserPlaylist)
+         return () => {
+             cancelled = true;
+         };
+-    }, [id, version, attempt]);
++    }, [id, version, attempt, localTracks]);
+ 
+     const data: PlaylistData = loaded?.id === id ? loaded.data : { status: 'loading' };
+     const replace = (playlist: UserPlaylist) =>
+diff --git a/src/i18n/locales/en/library.json b/src/i18n/locales/en/library.json
+index 2218d96..a5d7491 100644
+--- a/src/i18n/locales/en/library.json
++++ b/src/i18n/locales/en/library.json
+@@ -59,6 +59,25 @@
+             "brave": "We've detected you're on Brave, which disables the File System Access API by default. Paste {{flag}} into your address bar, change it to Enabled, and relaunch your browser.",
+             "engine": "Local Files is only available on Chromium-based browsers because Firefox and Safari do not support the File System Access API. We recommend <link>Helium</link>.",
+             "generic": "Your browser doesn't support the File System Access API, which is required for Local Files. We recommend <link>Helium</link>."
++        },
++        "view": "Local files view",
++        "albumsView": "Albums",
++        "songsView": "Songs",
++        "sync": {
++            "title": "Sync with Monochrome for iPhone",
++            "description": "Share your local music folder on this Wi-Fi network so albums and songs appear in the iPhone app.",
++            "chooseFolder": "Choose Music Folder",
++            "chooseDifferent": "Change Folder",
++            "scanning": "Scanning {{folder}}ΓÇª",
++            "ready_one": "{{folder}} ┬╖ {{count}} album ┬╖ {{tracks}} files",
++            "ready_other": "{{folder}} ┬╖ {{count}} albums ┬╖ {{tracks}} files",
++            "address": "Address",
++            "pairingCode": "Pairing code",
++            "copy": "Copy",
++            "copied": "Copied to clipboard",
++            "rescan": "Rescan",
++            "stop": "Stop sharing",
++            "instructions": "On your iPhone, open Monochrome ΓåÆ Library ΓåÆ Local Files and enter this address and pairing code."
+         }
+     },
+     "liked": {
+@@ -178,5 +197,14 @@
+         "add": "Add albums",
+         "inFolder": "Albums in this folder",
+         "likeFirst": "Like an album first"
++    },
++    "localAlbum": {
++        "type": "Local album",
++        "moreFrom": "More local albums from {{artist}}",
++        "openLibrary": "Open Library",
++        "notFound": {
++            "title": "Local album not found",
++            "description": "This album isn't in your local library anymore. Open Library ΓåÆ Local Files to scan your folder again."
++        }
+     }
+ }

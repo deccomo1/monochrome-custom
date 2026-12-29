@@ -1,0 +1,849 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 14:12:39 +1100
+Subject: [PATCH 1/5] Group local library files into albums
+
+---
+ package.json                                  |   3 +-
+ src/app/routes.tsx                            |   2 +
+ src/engine/local/albums.test.ts               | 166 ++++++++++++++++++
+ src/engine/local/albums.ts                    | 143 +++++++++++++++
+ src/engine/local/library.ts                   |  20 ++-
+ src/engine/local/scan.ts                      |  10 +-
+ src/engine/types.ts                           |   9 +-
+ src/features/library/LocalFilesTab.tsx        |  41 ++++-
+ src/features/library/localView.ts             |  16 ++
+ .../local-album/LocalAlbum.module.css         |  28 +++
+ src/features/local-album/LocalAlbumCard.tsx   |  35 ++++
+ src/features/local-album/LocalAlbumTracks.tsx |  73 ++++++++
+ src/features/local-album/index.tsx            |  94 ++++++++++
+ src/i18n/locales/en/library.json              |  14 +-
+ 14 files changed, 640 insertions(+), 14 deletions(-)
+ create mode 100644 src/engine/local/albums.test.ts
+ create mode 100644 src/engine/local/albums.ts
+ create mode 100644 src/features/library/localView.ts
+ create mode 100644 src/features/local-album/LocalAlbum.module.css
+ create mode 100644 src/features/local-album/LocalAlbumCard.tsx
+ create mode 100644 src/features/local-album/LocalAlbumTracks.tsx
+ create mode 100644 src/features/local-album/index.tsx
+
+diff --git a/package.json b/package.json
+index 44b6c07..2823b6e 100644
+--- a/package.json
++++ b/package.json
+@@ -11,7 +11,8 @@
+         "format": "prettier --write src",
+         "test": "vitest run",
+         "i18n:check": "node scripts/i18n-check.mjs",
+-        "build:segue": "sh \"${SEGUE_DIR:-../segue}/build-wasm.sh\" && cp \"${SEGUE_DIR:-../segue}/dist/segue.wasm\" src/engine/automix/segue.wasm"
++        "build:segue": "sh \"${SEGUE_DIR:-../segue}/build-wasm.sh\" && cp \"${SEGUE_DIR:-../segue}/dist/segue.wasm\" src/engine/automix/segue.wasm",
++        "build:tauri": "tsc -b && vite build"
+     },
+     "dependencies": {
+         "@base-ui/react": "^1.9.0",
+diff --git a/src/app/routes.tsx b/src/app/routes.tsx
+index e7e67c0..bb806e3 100644
+--- a/src/app/routes.tsx
++++ b/src/app/routes.tsx
+@@ -11,6 +11,7 @@ import styles from './routes.module.css';
+ const Home = lazy(() => import('@/features/home'));
+ const Search = lazy(() => import('@/features/search'));
+ const Album = lazy(() => import('@/features/album'));
++const LocalAlbum = lazy(() => import('@/features/local-album'));
+ const Artist = lazy(() => import('@/features/artist'));
+ const Playlist = lazy(() => import('@/features/playlist'));
+ const UserPlaylist = lazy(() => import('@/features/userplaylist'));
+@@ -68,6 +69,7 @@ export function AppRoutes() {
+                         <Route path="/search/:query" component={Search} />
+                         <Route path="/album/:id" component={Album} />
+                         <Route path="/album/:provider/:id" component={Album} />
++                        <Route path="/local-album/:id" component={LocalAlbum} />
+                         <Route path="/artist/:id" component={Artist} />
+                         <Route path="/artist/:provider/:id" component={Artist} />
+                         <Route path="/playlist/:id" component={Playlist} />
+diff --git a/src/engine/local/albums.test.ts b/src/engine/local/albums.test.ts
+new file mode 100644
+index 0000000..826f9f7
+--- /dev/null
++++ b/src/engine/local/albums.test.ts
+@@ -0,0 +1,166 @@
++import { describe, expect, test } from 'vitest';
++import type { Track } from '@/engine/types';
++import {
++    LOCAL_ALBUM_ID_PREFIX,
++    compareLocalAlbumTracks,
++    groupLocalAlbums,
++    localAlbumPath,
++} from './albums';
++
++interface TrackOverrides {
++    id?: string;
++    title?: string;
++    artist?: string;
++    album?: string;
++    albumArtist?: string | null;
++    folder?: string;
++    albumTagged?: boolean;
++    trackNumber?: number;
++    discNumber?: number;
++    cover?: string | null;
++    releaseDate?: string | null;
++}
++
++const makeTrack = ({
++    id = 'local-0-track.flac',
++    title = 'Track',
++    artist = 'Artist',
++    album = 'Album',
++    albumArtist = null,
++    folder = '',
++    albumTagged = true,
++    trackNumber = 0,
++    discNumber = 0,
++    cover = null,
++    releaseDate = null,
++}: TrackOverrides = {}): Track => ({
++    kind: 'track',
++    id,
++    title,
++    version: null,
++    duration: 180,
++    explicit: false,
++    isrc: null,
++    artist: { id: '', name: artist },
++    artists: [{ id: '', name: artist }],
++    album: {
++        id: '',
++        title: album,
++        cover,
++        releaseDate,
++        label: null,
++        copyright: null,
++    },
++    trackNumber,
++    discNumber,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: {
++        type: 'local',
++        audioUrl: `blob:${id}`,
++        albumArtist,
++        folder,
++        albumTagged,
++    },
++});
++
++describe('local albums', () => {
++    test('groups by album artist and album title', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({
++                id: 'a',
++                title: 'Second',
++                album: 'Record',
++                albumArtist: 'The Band',
++                trackNumber: 2,
++                cover: 'blob:cover-a',
++                releaseDate: '2024-05-01',
++            }),
++            makeTrack({
++                id: 'b',
++                title: 'First',
++                album: 'Record',
++                albumArtist: 'The Band',
++                trackNumber: 1,
++                cover: 'blob:cover-b',
++                releaseDate: '2024-05-01',
++            }),
++            makeTrack({
++                id: 'c',
++                title: 'Other Song',
++                artist: 'Another Artist',
++                album: 'Different Record',
++                albumArtist: 'Another Artist',
++                trackNumber: 1,
++            }),
++        ]);
++
++        expect(albums).toHaveLength(2);
++        const record = albums.find((album) => album.title === 'Record');
++        expect(record).toBeTruthy();
++        expect(record?.artist.name).toBe('The Band');
++        expect(record?.tracks.map((track) => track.title)).toEqual(['First', 'Second']);
++        expect(record?.cover).toBe('blob:cover-b');
++        expect(record?.releaseDate).toBe('2024-05-01');
++        expect(record?.id.startsWith(LOCAL_ALBUM_ID_PREFIX)).toBe(true);
++        expect(localAlbumPath(record?.id ?? '')).toBe(`/local-album/${record?.id}`);
++    });
++
++    test('album ids are stable and case-insensitive', () => {
++        const first = groupLocalAlbums([
++            makeTrack({ album: 'Record', albumArtist: 'The Band' }),
++        ])[0];
++        const second = groupLocalAlbums([
++            makeTrack({ id: 'other', album: '  record  ', albumArtist: 'the band' }),
++        ])[0];
++        expect(first?.id).toBe(second?.id);
++    });
++
++    test('groups various-artists tracks under ALBUMARTIST', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({ id: 'a', artist: 'Singer One', album: 'Compilation', albumArtist: 'Various Artists' }),
++            makeTrack({ id: 'b', artist: 'Singer Two', album: 'Compilation', albumArtist: 'Various Artists' }),
++        ]);
++        expect(albums).toHaveLength(1);
++        expect(albums[0]?.artist.name).toBe('Various Artists');
++        expect(albums[0]?.tracks).toHaveLength(2);
++    });
++
++    test('falls back to folder name when album tag is missing', () => {
++        const albums = groupLocalAlbums([
++            makeTrack({
++                id: 'a',
++                album: 'Unknown Album',
++                albumTagged: false,
++                folder: 'Artist/My Folder Album',
++            }),
++            makeTrack({
++                id: 'b',
++                album: 'Unknown Album',
++                albumTagged: false,
++                folder: 'Artist/My Folder Album',
++                trackNumber: 2,
++            }),
++        ]);
++        expect(albums).toHaveLength(1);
++        expect(albums[0]?.title).toBe('My Folder Album');
++        expect(albums[0]?.tracks).toHaveLength(2);
++    });
++
++    test('sorts multi-disc albums by disc then track number', () => {
++        const tracks = [
++            makeTrack({ id: 'd2t1', discNumber: 2, trackNumber: 1, album: 'Double' }),
++            makeTrack({ id: 'd1t2', discNumber: 1, trackNumber: 2, album: 'Double' }),
++            makeTrack({ id: 'd1t1', discNumber: 1, trackNumber: 1, album: 'Double' }),
++        ];
++        expect([...tracks].sort(compareLocalAlbumTracks).map((track) => track.id)).toEqual([
++            'd1t1',
++            'd1t2',
++            'd2t1',
++        ]);
++        const albums = groupLocalAlbums(tracks);
++        expect(albums[0]?.tracks.map((track) => track.id)).toEqual(['d1t1', 'd1t2', 'd2t1']);
++    });
++});
+diff --git a/src/engine/local/albums.ts b/src/engine/local/albums.ts
+new file mode 100644
+index 0000000..d19cc63
+--- /dev/null
++++ b/src/engine/local/albums.ts
+@@ -0,0 +1,143 @@
++import type { ArtistRef, Track } from '@/engine/types';
++
++export const LOCAL_ALBUM_ID_PREFIX = 'local-album-';
++export const LOCAL_ALBUM_UNKNOWN_TITLE = 'Unknown Album';
++export const LOCAL_ALBUM_UNKNOWN_ARTIST = 'Unknown Artist';
++
++export interface LocalAlbum {
++    id: string;
++    title: string;
++    artist: ArtistRef;
++    cover: string | null;
++    releaseDate: string | null;
++    tracks: Track[];
++}
++
++const textCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
++
++const compareText = (a: string | null | undefined, b: string | null | undefined): number =>
++    textCollator.compare(a ?? '', b ?? '');
++
++const normalizeKeyPart = (value: string | null | undefined): string =>
++    String(value ?? '')
++        .normalize('NFKC')
++        .trim()
++        .replace(/\s+/g, ' ')
++        .toLowerCase();
++
++const encodeAlbumKey = (key: string): string => {
++    const bytes = new TextEncoder().encode(key);
++    let binary = '';
++    for (const byte of bytes) binary += String.fromCharCode(byte);
++    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
++};
++
++const folderName = (folder: string | null | undefined): string =>
++    String(folder ?? '')
++        .replace(/\\/g, '/')
++        .split('/')
++        .filter(Boolean)
++        .at(-1) ?? '';
++
++const isUsableCover = (cover: string | null | undefined): cover is string => {
++    if (!cover) return false;
++    const value = cover.trim();
++    if (!value) return false;
++    if (value.endsWith('cover-placeholder.svg')) return false;
++    return !/(^|\/)appicon\.png$/i.test(value);
++};
++
++interface LocalAlbumInfo {
++    key: string;
++    id: string;
++    title: string;
++    artist: ArtistRef;
++}
++
++const resolveLocalAlbumInfo = (track: Track): LocalAlbumInfo | null => {
++    const { source } = track;
++    if (source.type !== 'local') return null;
++
++    const tagTitle = (track.album?.title ?? '').trim();
++    const hasTagTitle =
++        source.albumTagged !== false && Boolean(tagTitle) && tagTitle !== LOCAL_ALBUM_UNKNOWN_TITLE;
++    const title = hasTagTitle ? tagTitle : folderName(source.folder) || LOCAL_ALBUM_UNKNOWN_TITLE;
++
++    const tagAlbumArtist = (source.albumArtist ?? '').trim();
++    const primaryArtist = (track.artist?.name ?? track.artists[0]?.name ?? '').trim();
++    const artistName =
++        tagAlbumArtist && tagAlbumArtist !== LOCAL_ALBUM_UNKNOWN_ARTIST
++            ? tagAlbumArtist
++            : primaryArtist || LOCAL_ALBUM_UNKNOWN_ARTIST;
++
++    const key = `${normalizeKeyPart(artistName)}\u0000${normalizeKeyPart(title)}`;
++    return {
++        key,
++        id: `${LOCAL_ALBUM_ID_PREFIX}${encodeAlbumKey(key)}`,
++        title,
++        artist: { id: '', name: artistName },
++    };
++};
++
++const discNumber = (track: Track): number => (track.discNumber > 0 ? track.discNumber : 1);
++const trackNumber = (track: Track): number =>
++    track.trackNumber > 0 ? track.trackNumber : Number.MAX_SAFE_INTEGER;
++
++export const compareLocalAlbumTracks = (a: Track, b: Track): number => {
++    const discDiff = discNumber(a) - discNumber(b);
++    if (discDiff) return discDiff;
++
++    const trackDiff = trackNumber(a) - trackNumber(b);
++    if (trackDiff) return trackDiff;
++
++    const titleDiff = compareText(a.title, b.title);
++    if (titleDiff) return titleDiff;
++
++    return compareText(a.id, b.id);
++};
++
++const compareLocalAlbums = (a: LocalAlbum, b: LocalAlbum): number => {
++    const artistDiff = compareText(a.artist.name, b.artist.name);
++    if (artistDiff) return artistDiff;
++    return compareText(a.title, b.title);
++};
++
++/**
++ * Group local tracks into albums by ALBUMARTIST + ALBUM tags, falling back to
++ * the parent folder name for untagged files.
++ */
++export function groupLocalAlbums(tracks: readonly Track[]): LocalAlbum[] {
++    const groups = new Map<string, LocalAlbum>();
++
++    for (const track of tracks) {
++        const info = resolveLocalAlbumInfo(track);
++        if (!info) continue;
++
++        let album = groups.get(info.key);
++        if (!album) {
++            album = {
++                id: info.id,
++                title: info.title,
++                artist: info.artist,
++                cover: null,
++                releaseDate: null,
++                tracks: [],
++            };
++            groups.set(info.key, album);
++        }
++        album.tracks.push(track);
++    }
++
++    const albums = [...groups.values()];
++    for (const album of albums) {
++        album.tracks.sort(compareLocalAlbumTracks);
++        album.cover = album.tracks.find((track) => isUsableCover(track.album?.cover))?.album?.cover ?? null;
++        album.releaseDate =
++            album.tracks.find((track) => Boolean(track.album?.releaseDate))?.album?.releaseDate ?? null;
++    }
++
++    albums.sort(compareLocalAlbums);
++    return albums;
++}
++
++export const localAlbumPath = (id: string): string => `/local-album/${encodeURIComponent(id)}`;
+diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
+index 9a3081c..61bf506 100644
+--- a/src/engine/local/library.ts
++++ b/src/engine/local/library.ts
+@@ -38,13 +38,21 @@ const scan = async (directory: FileSystemDirectoryHandle) => {
+     snapshot.tracks.forEach(releaseTrack);
+     const tracks: Track[] = [];
+     update({ status: 'scanning', folder: directory.name, tracks: [] });
+-    for await (const { file, path } of walkAudioFiles(directory)) {
+-        const track = await fileToTrack(file, path);
+-        if (run !== generation) return [...tracks, track].forEach(releaseTrack);
+-        tracks.push(track);
+-        if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
++    try {
++        for await (const { file, path } of walkAudioFiles(directory)) {
++            const track = await fileToTrack(file, path);
++            if (run !== generation) return [...tracks, track].forEach(releaseTrack);
++            tracks.push(track);
++            if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
++        }
++        if (run === generation) update({ status: 'ready', tracks: tracks.sort(byArtist) });
++    } catch (error) {
++        if (run === generation) {
++            tracks.forEach(releaseTrack);
++            update({ status: 'empty', folder: null, tracks: [] });
++        }
++        throw error;
+     }
+-    if (run === generation) update({ status: 'ready', tracks: tracks.sort(byArtist) });
+ };
+ 
+ const permitted = async (directory: FileSystemDirectoryHandle, prompt: boolean) => {
+diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
+index bcf43f5..697bd80 100644
+--- a/src/engine/local/scan.ts
++++ b/src/engine/local/scan.ts
+@@ -33,6 +33,7 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+     const audioUrl = URL.createObjectURL(file);
+     const cover = tags?.cover ? URL.createObjectURL(new Blob([tags.cover.data], { type: tags.cover.mime })) : null;
+     const artists = (tags?.artists.length ? tags.artists : ['Unknown Artist']).map((name) => ({ id: '', name }));
++    const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+     return {
+         kind: 'track',
+         id: `local-${path}`,
+@@ -57,7 +58,14 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+         audioQuality: LOSSLESS.test(file.name) ? 'LOSSLESS' : 'HIGH',
+         recordingId: null,
+         copyrights: [],
+-        source: { type: 'local', audioUrl, ...(probe && { probe }) },
++        source: {
++            type: 'local',
++            audioUrl,
++            ...(probe && { probe }),
++            albumArtist: tags?.albumArtist ?? null,
++            folder,
++            albumTagged: Boolean(tags?.album),
++        },
+     };
+ };
+ 
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index 7772a97..18322c6 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -43,7 +43,14 @@ export type TrackSource =
+     | { type: 'catalog' }
+     | { type: 'tracker'; audioUrl: string | null; tracker: TrackerInfo }
+     | { type: 'podcast'; audioUrl: string; mimeType: string; feedId: Id; publishedAt: number }
+-    | { type: 'local'; audioUrl: string; probe?: StreamProbe };
++    | {
++          type: 'local';
++          audioUrl: string;
++          probe?: StreamProbe;
++          albumArtist?: string | null;
++          folder?: string;
++          albumTagged?: boolean;
++      };
+ 
+ export interface Track {
+     kind: 'track';
+diff --git a/src/features/library/LocalFilesTab.tsx b/src/features/library/LocalFilesTab.tsx
+index 59e09cb..205355d 100644
+--- a/src/features/library/LocalFilesTab.tsx
++++ b/src/features/library/LocalFilesTab.tsx
+@@ -1,16 +1,19 @@
+-import { FolderOpen } from 'lucide-react';
+-import { useEffect } from 'react';
++import { FolderOpen, LayoutGrid, ListMusic } from 'lucide-react';
++import { useEffect, useMemo } from 'react';
+ import { Trans, useTranslation } from 'react-i18next';
++import { groupLocalAlbums } from '@/engine/local/albums';
+ import { chooseLocalFolder, initLocalFiles, loadSavedFolder } from '@/engine/local/library';
+ import { localFilesSupport } from '@/engine/local/support';
++import { LocalAlbumCard } from '@/features/local-album/LocalAlbumCard';
+ import { CollectionActions, NoMatches, usePlayCollection } from '@/features/shared';
+ import { i18n } from '@/i18n';
+ import { errorMessage } from '@/lib/error';
+ import { getTrackArtists } from '@/lib/track';
+ import { useLocalFiles } from '@/stores/localFiles';
+-import { Button, EmptyState, Spinner, TextLink, toast } from '@/ui';
++import { Button, EmptyState, MediaGrid, Spinner, TextLink, ToggleGroup, toast } from '@/ui';
+ import styles from './Library.module.css';
+ import { LocalTrackList } from './LocalTrackList';
++import { useLocalView } from './localView';
+ import { matchQuery } from './matchQuery';
+ 
+ const SOURCE = { key: 'local-files' };
+@@ -46,7 +49,12 @@ function LocalFiles({ query }: { query: string }) {
+     const { t } = useTranslation();
+     const { status, folder, tracks: all } = useLocalFiles();
+     const tracks = all.filter((track) => matchQuery(query, track.title, getTrackArtists(track), track.album?.title));
++    const albums = useMemo(() => groupLocalAlbums(all), [all]);
++    const shownAlbums = albums.filter((album) =>
++        matchQuery(query, album.title, album.artist.name, ...album.tracks.map((track) => track.title))
++    );
+     const playback = usePlayCollection(SOURCE, () => tracks);
++    const [view, setView] = useLocalView();
+ 
+     useEffect(() => {
+         report(initLocalFiles());
+@@ -89,8 +97,33 @@ function LocalFiles({ query }: { query: string }) {
+                     {status === 'scanning' && <Spinner size="sm" />}
+                     {t('library.local.summary', { folder, count: all.length })}
+                 </span>
++                <ToggleGroup
++                    label={t('library.local.view')}
++                    size="sm"
++                    value={view}
++                    onChange={setView}
++                    className={styles.viewToggle}
++                    items={[
++                        { value: 'albums', label: t('library.local.albumsView'), icon: <LayoutGrid /> },
++                        { value: 'songs', label: t('library.local.songsView'), icon: <ListMusic /> },
++                    ]}
++                />
+             </div>
+-            {tracks.length ? <LocalTrackList tracks={tracks} source={SOURCE} /> : status === 'ready' && <NoMatches />}
++            {view === 'albums' ? (
++                shownAlbums.length ? (
++                    <MediaGrid>
++                        {shownAlbums.map((album) => (
++                            <LocalAlbumCard key={album.id} album={album} />
++                        ))}
++                    </MediaGrid>
++                ) : (
++                    <NoMatches />
++                )
++            ) : tracks.length ? (
++                <LocalTrackList tracks={tracks} source={SOURCE} />
++            ) : (
++                status === 'ready' && <NoMatches />
++            )}
+         </>
+     );
+ }
+diff --git a/src/features/library/localView.ts b/src/features/library/localView.ts
+new file mode 100644
+index 0000000..2c38ae6
+--- /dev/null
++++ b/src/features/library/localView.ts
+@@ -0,0 +1,16 @@
++import { useState } from 'react';
++
++export type LocalView = 'albums' | 'songs';
++
++const KEY = 'libraryLocalFilesView';
++
++const read = (): LocalView => (localStorage.getItem(KEY) === 'songs' ? 'songs' : 'albums');
++
++export function useLocalView(): [LocalView, (view: LocalView) => void] {
++    const [view, setView] = useState(read);
++    const update = (next: LocalView) => {
++        localStorage.setItem(KEY, next);
++        setView(next);
++    };
++    return [view, update];
++}
+diff --git a/src/features/local-album/LocalAlbum.module.css b/src/features/local-album/LocalAlbum.module.css
+new file mode 100644
+index 0000000..6f982de
+--- /dev/null
++++ b/src/features/local-album/LocalAlbum.module.css
+@@ -0,0 +1,28 @@
++.disc + .disc {
++    margin-top: var(--space-6);
++}
++
++.discTitle {
++    display: flex;
++    align-items: center;
++    gap: var(--space-2);
++    margin-bottom: var(--space-2);
++    color: var(--color-muted);
++    font-size: var(--text-sm);
++    font-weight: var(--weight-semibold);
++}
++
++.discTitle svg {
++    width: var(--icon-sm);
++    height: var(--icon-sm);
++}
++
++.shelves {
++    margin-top: var(--space-12);
++}
++
++.sectionTitle {
++    margin-bottom: var(--space-4);
++    font-size: var(--text-xl);
++    font-weight: var(--weight-bold);
++}
+diff --git a/src/features/local-album/LocalAlbumCard.tsx b/src/features/local-album/LocalAlbumCard.tsx
+new file mode 100644
+index 0000000..40318ee
+--- /dev/null
++++ b/src/features/local-album/LocalAlbumCard.tsx
+@@ -0,0 +1,35 @@
++import { useTranslation } from 'react-i18next';
++import type { LocalAlbum } from '@/engine/local/albums';
++import { localAlbumPath } from '@/engine/local/albums';
++import { usePlayCollection } from '@/features/shared';
++import { yearOf } from '@/lib/format';
++import { useSetting } from '@/stores/settings';
++import { MediaCard } from '@/ui';
++
++const SEPARATOR = ' • ';
++
++export function LocalAlbumCard({ album }: { album: LocalAlbum }) {
++    const { t } = useTranslation();
++    const compact = useSetting('compactAlbumCards');
++    const playback = usePlayCollection({ key: `local-album:${album.id}` }, () => album.tracks);
++    const year = yearOf(album.releaseDate);
++    const subtitle = [
++        album.artist.name,
++        year ? String(year) : null,
++        t('common.entities.track', { count: album.tracks.length }),
++    ]
++        .filter(Boolean)
++        .join(SEPARATOR);
++
++    return (
++        <MediaCard
++            title={album.title}
++            subtitle={subtitle}
++            cover={album.cover}
++            href={localAlbumPath(album.id)}
++            compact={compact}
++            onPlay={playback.toggle}
++            isPlaying={playback.playing}
++        />
++    );
++}
+diff --git a/src/features/local-album/LocalAlbumTracks.tsx b/src/features/local-album/LocalAlbumTracks.tsx
+new file mode 100644
+index 0000000..c8ea44f
+--- /dev/null
++++ b/src/features/local-album/LocalAlbumTracks.tsx
+@@ -0,0 +1,73 @@
++import { Disc3 } from 'lucide-react';
++import { useTranslation } from 'react-i18next';
++import type { LocalAlbum } from '@/engine/local/albums';
++import type { Track } from '@/engine/types';
++import { playTracksFrom, trackTitle, type PlaySource } from '@/features/shared';
++import { formatTime } from '@/lib/format';
++import { getTrackArtists } from '@/lib/track';
++import { usePlayer } from '@/stores/player';
++import { TrackList, TrackRow } from '@/ui';
++import styles from './LocalAlbum.module.css';
++
++const groupByDisc = (tracks: readonly Track[]): [number, Track[]][] => {
++    const discs = new Map<number, Track[]>();
++    for (const track of tracks) {
++        const disc = track.discNumber > 0 ? track.discNumber : 1;
++        discs.set(disc, [...(discs.get(disc) ?? []), track]);
++    }
++    return [...discs];
++};
++
++export function LocalAlbumTracks({ album }: { album: LocalAlbum }) {
++    const { t } = useTranslation();
++    const currentId = usePlayer((state) => state.track?.id ?? null);
++    const playing = usePlayer((state) => state.status === 'playing' || state.status === 'loading');
++    const source: PlaySource = { key: `local-album:${album.id}` };
++
++    const play = (track: Track) => {
++        if (track.id === currentId) {
++            void usePlayer.getState().togglePlay();
++            return;
++        }
++        const index = album.tracks.findIndex((item) => item.id === track.id);
++        void playTracksFrom(album.tracks, Math.max(0, index), source);
++    };
++
++    const renderTrack = (track: Track, index: number) => (
++        <TrackRow
++            key={track.id}
++            title={trackTitle(track)}
++            index={track.trackNumber > 0 ? track.trackNumber : index + 1}
++            artists={getTrackArtists(track)}
++            duration={track.duration ? formatTime(track.duration) : ''}
++            active={track.id === currentId}
++            playing={track.id === currentId && playing}
++            onPlay={() => play(track)}
++        />
++    );
++
++    const discs = groupByDisc(album.tracks);
++    if (discs.length < 2) {
++        return (
++            <TrackList label={album.title}>
++                {album.tracks.map((track, index) => renderTrack(track, index))}
++            </TrackList>
++        );
++    }
++
++    return (
++        <>
++            {discs.map(([disc, tracks]) => (
++                <section key={disc} className={styles.disc} aria-label={t('catalog.album.disc', { number: disc })}>
++                    <h3 className={styles.discTitle}>
++                        <Disc3 aria-hidden="true" />
++                        {t('catalog.album.disc', { number: disc })}
++                    </h3>
++                    <TrackList label={t('catalog.album.discLabel', { title: album.title, number: disc })}>
++                        {tracks.map((track, index) => renderTrack(track, index))}
++                    </TrackList>
++                </section>
++            ))}
++        </>
++    );
++}
+diff --git a/src/features/local-album/index.tsx b/src/features/local-album/index.tsx
+new file mode 100644
+index 0000000..ed39ddc
+--- /dev/null
++++ b/src/features/local-album/index.tsx
+@@ -0,0 +1,94 @@
++import { Disc3 } from 'lucide-react';
++import { useEffect, useMemo, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import { useParams } from 'wouter';
++import type { LocalAlbum } from '@/engine/local/albums';
++import { groupLocalAlbums } from '@/engine/local/albums';
++import { initLocalFiles } from '@/engine/local/library';
++import { CollectionActions, usePageAccent, usePlayCollection } from '@/features/shared';
++import { formatDuration, totalDuration, yearOf } from '@/lib/format';
++import { useLocalFiles } from '@/stores/localFiles';
++import { ButtonLink, EmptyState, MediaGrid, PageHeader, PageSkeleton } from '@/ui';
++import { LocalAlbumCard } from './LocalAlbumCard';
++import styles from './LocalAlbum.module.css';
++import { LocalAlbumTracks } from './LocalAlbumTracks';
++
++function LocalAlbumView({ album, albums }: { album: LocalAlbum; albums: LocalAlbum[] }) {
++    const { t } = useTranslation();
++    const playback = usePlayCollection({ key: `local-album:${album.id}` }, () => album.tracks);
++    usePageAccent(album.cover);
++
++    const year = yearOf(album.releaseDate);
++    const artistKey = album.artist.name.trim().toLowerCase();
++    const related = albums.filter(
++        (item) => item.id !== album.id && item.artist.name.trim().toLowerCase() === artistKey
++    );
++
++    return (
++        <>
++            <title>{t('catalog.track.documentTitle', { title: album.title, artist: album.artist.name })}</title>
++            <PageHeader
++                title={album.title}
++                type={t('library.localAlbum.type')}
++                cover={album.cover}
++                meta={[
++                    album.artist.name,
++                    year ? String(year) : null,
++                    t('common.entities.track', { count: album.tracks.length }),
++                    formatDuration(totalDuration(album.tracks)),
++                ]}
++                actions={
++                    <CollectionActions
++                        playback={playback}
++                        playLabel={t('catalog.album.play')}
++                        disabled={!album.tracks.length}
++                    />
++                }
++            />
++            <LocalAlbumTracks album={album} />
++            {related.length > 0 && (
++                <section className={styles.shelves}>
++                    <h2 className={styles.sectionTitle}>
++                        {t('library.localAlbum.moreFrom', { artist: album.artist.name })}
++                    </h2>
++                    <MediaGrid>
++                        {related.map((item) => (
++                            <LocalAlbumCard key={item.id} album={item} />
++                        ))}
++                    </MediaGrid>
++                </section>
++            )}
++        </>
++    );
++}
++
++export default function LocalAlbumPage() {
++    const { t } = useTranslation();
++    const { id = '' } = useParams<{ id: string }>();
++    const { status, tracks } = useLocalFiles();
++    const [loadFailed, setLoadFailed] = useState(false);
++
++    useEffect(() => {
++        void initLocalFiles().catch(() => setLoadFailed(true));
++    }, []);
++
++    const albums = useMemo(() => groupLocalAlbums(tracks), [tracks]);
++    const album = albums.find((item) => item.id === id);
++
++    if (album) return <LocalAlbumView key={album.id} album={album} albums={albums} />;
++
++    if (status === 'idle' || (status === 'scanning' && !loadFailed && !tracks.length)) return <PageSkeleton />;
++
++    return (
++        <EmptyState
++            icon={<Disc3 />}
++            title={t('library.localAlbum.notFound.title')}
++            description={t('library.localAlbum.notFound.description')}
++            action={
++                <ButtonLink href="/library" variant="primary">
++                    {t('library.localAlbum.openLibrary')}
++                </ButtonLink>
++            }
++        />
++    );
++}
+diff --git a/src/i18n/locales/en/library.json b/src/i18n/locales/en/library.json
+index 2218d96..3d078b1 100644
+--- a/src/i18n/locales/en/library.json
++++ b/src/i18n/locales/en/library.json
+@@ -59,7 +59,10 @@
+             "brave": "We've detected you're on Brave, which disables the File System Access API by default. Paste {{flag}} into your address bar, change it to Enabled, and relaunch your browser.",
+             "engine": "Local Files is only available on Chromium-based browsers because Firefox and Safari do not support the File System Access API. We recommend <link>Helium</link>.",
+             "generic": "Your browser doesn't support the File System Access API, which is required for Local Files. We recommend <link>Helium</link>."
+-        }
++        },
++        "view": "Local files view",
++        "albumsView": "Albums",
++        "songsView": "Songs"
+     },
+     "liked": {
+         "empty": {
+@@ -178,5 +181,14 @@
+         "add": "Add albums",
+         "inFolder": "Albums in this folder",
+         "likeFirst": "Like an album first"
++    },
++    "localAlbum": {
++        "type": "Local album",
++        "moreFrom": "More local albums from {{artist}}",
++        "openLibrary": "Open Library",
++        "notFound": {
++            "title": "Local album not found",
++            "description": "This album isn't in your local library anymore. Open Library → Local Files to scan your folder again."
++        }
+     }
+ }
+-- 
+2.42.0.windows.2
+

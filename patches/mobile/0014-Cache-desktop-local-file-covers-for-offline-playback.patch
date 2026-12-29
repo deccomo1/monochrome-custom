@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 12:18:31 +1100
+Subject: [PATCH 14/15] Cache desktop local-file covers for offline playback
+ and browsing
+
+---
+ ios/Monochrome/Data/CoreData.swift            |   4 +-
+ ios/Monochrome/Data/DesktopLibraryStore.swift | 123 ++++++++++++++++++
+ 2 files changed, 126 insertions(+), 1 deletion(-)
+
+diff --git a/ios/Monochrome/Data/CoreData.swift b/ios/Monochrome/Data/CoreData.swift
+index eb19a98..50b904e 100644
+--- a/ios/Monochrome/Data/CoreData.swift
++++ b/ios/Monochrome/Data/CoreData.swift
+@@ -21,7 +21,9 @@ final class CoreData: MonoData, @unchecked Sendable {
+             return NetResponse(status: Int(r.status), contentType: r.contentType, contentRange: r.contentRange, contentLength: r.contentLength.map(Int64.init), body: r.body)
+         }
+         let saved = core.downloads()
+-        ImagePipeline.offlineCopy.withLock { $0 = { saved.artworkPath(url: $0) } }
++        ImagePipeline.offlineCopy.withLock { copy in
++            copy = { url in saved.artworkPath(url: url) ?? DesktopCoverCache.shared.path(for: url) }
++        }
+         if let probe = URL(string: core.apiRoot() + "/") {
+             Task.detached(priority: .utility) { await Net.probe(probe) }
+         }
+diff --git a/ios/Monochrome/Data/DesktopLibraryStore.swift b/ios/Monochrome/Data/DesktopLibraryStore.swift
+index 0c72e6c..294e4ab 100644
+--- a/ios/Monochrome/Data/DesktopLibraryStore.swift
++++ b/ios/Monochrome/Data/DesktopLibraryStore.swift
+@@ -142,6 +142,39 @@ final class DesktopStreams: @unchecked Sendable {
+     }
+ }
+ 
++/// Maps desktop cover URLs to locally cached image files so `ImagePipeline` can
++/// keep showing local-file artwork when the desktop (or network) is unreachable.
++final class DesktopCoverCache: @unchecked Sendable {
++    static let shared = DesktopCoverCache()
++
++    private let lock = NSLock()
++    private var files: [String: String] = [:]
++
++    func path(for url: String) -> String? {
++        lock.lock()
++        defer { lock.unlock() }
++        return files[url]
++    }
++
++    func replace(with next: [String: String]) {
++        lock.lock()
++        files = next
++        lock.unlock()
++    }
++
++    func set(_ url: String, to path: String) {
++        lock.lock()
++        files[url] = path
++        lock.unlock()
++    }
++
++    func clear() {
++        lock.lock()
++        files.removeAll()
++        lock.unlock()
++    }
++}
++
+ enum DesktopLibraryError: LocalizedError {
+     case badAddress
+     case missingCode
+@@ -200,6 +233,7 @@ final class DesktopLibraryStore {
+     @ObservationIgnored private var formats: [String: (format: String, lossless: Bool)] = [:]
+     @ObservationIgnored private var remoteStreams: [String: DesktopStreamSource] = [:]
+     @ObservationIgnored private var streamAliases: [String: String] = [:]
++    @ObservationIgnored private var coverTask: Task<Void, Never>?
+     private let urlKey = "desktopLibraryURL"
+     private let tokenKey = "desktopLibraryToken"
+ 
+@@ -393,6 +427,33 @@ final class DesktopLibraryStore {
+         return downloadsDirectory().appendingPathComponent("\(trackId).\(safeFormat.isEmpty ? "audio" : safeFormat)")
+     }
+ 
++    private static func coversDirectory() -> URL {
++        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
++            ?? FileManager.default.temporaryDirectory
++        return base.appendingPathComponent("DesktopCovers", isDirectory: true)
++    }
++
++    private static func ensureCoversDirectory() -> URL {
++        let directory = coversDirectory()
++        if !FileManager.default.fileExists(atPath: directory.path) {
++            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++            var values = URLResourceValues()
++            values.isExcludedFromBackup = true
++            var mutable = directory
++            try? mutable.setResourceValues(values)
++        }
++        return directory
++    }
++
++    private static func coverFileURL(forPath path: String) -> URL {
++        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
++        for byte in path.utf8 {
++            hash ^= UInt64(byte)
++            hash = hash &* 0x0000_0100_0000_01b3
++        }
++        return coversDirectory().appendingPathComponent(String(format: "cover-%016llx.img", hash))
++    }
++
+     private static func readCache() -> DesktopLibraryPayload? {
+         guard let data = try? Data(contentsOf: cacheURL()) else { return nil }
+         return try? JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
+@@ -465,6 +526,10 @@ final class DesktopLibraryStore {
+ 
+     func disconnect() {
+         removeAllDownloads()
++        coverTask?.cancel()
++        coverTask = nil
++        DesktopCoverCache.shared.clear()
++        try? FileManager.default.removeItem(at: Self.coversDirectory())
+         defaults.removeObject(forKey: urlKey)
+         defaults.removeObject(forKey: tokenKey)
+         configured = false
+@@ -595,6 +660,14 @@ final class DesktopLibraryStore {
+     }
+ 
+     private func apply(_ payload: DesktopLibraryPayload, base: URL, token: String, persist: Bool, raw: Data? = nil) {
++        let covers = coverPlan(payload, base: base, token: token)
++        DesktopCoverCache.shared.replace(with: covers.mapping)
++        coverTask?.cancel()
++        if persist, !covers.pending.isEmpty {
++            coverTask = Task { [weak self] in
++                await self?.downloadCovers(covers.pending)
++            }
++        }
+         var albumCover: [String: String] = [:]
+         for album in payload.albums {
+             if let coverPath = album.coverUrl, let url = Self.endpoint(base: base, path: coverPath, token: token) {
+@@ -685,6 +758,56 @@ final class DesktopLibraryStore {
+         }
+     }
+ 
++    /// Registers already-cached cover files for the URLs in this payload and lists
++    /// the missing ones that should be fetched while the desktop is reachable.
++    private func coverPlan(_ payload: DesktopLibraryPayload, base: URL, token: String) -> (mapping: [String: String], pending: [(remote: URL, local: URL)]) {
++        var paths = Set<String>()
++        for album in payload.albums {
++            if let path = album.coverUrl, !path.isEmpty { paths.insert(path) }
++        }
++        for item in payload.tracks {
++            if let path = item.coverUrl, !path.isEmpty { paths.insert(path) }
++        }
++        var mapping: [String: String] = [:]
++        var pending: [(remote: URL, local: URL)] = []
++        for path in paths {
++            guard let remote = Self.endpoint(base: base, path: path, token: token) else { continue }
++            let local = Self.coverFileURL(forPath: path)
++            if FileManager.default.fileExists(atPath: local.path) {
++                mapping[remote.absoluteString] = local.path
++            } else {
++                pending.append((remote, local))
++            }
++        }
++        return (mapping, pending)
++    }
++
++    private func downloadCovers(_ items: [(remote: URL, local: URL)]) async {
++        for item in items {
++            if Task.isCancelled || !configured { return }
++            if FileManager.default.fileExists(atPath: item.local.path) {
++                DesktopCoverCache.shared.set(item.remote.absoluteString, to: item.local.path)
++                continue
++            }
++            var request = URLRequest(url: item.remote, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
++            request.setValue(token, forHTTPHeaderField: "X-Monochrome-Token")
++            do {
++                let (temporary, response) = try await URLSession.shared.download(for: request)
++                guard !Task.isCancelled, configured else { return }
++                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
++                _ = Self.ensureCoversDirectory()
++                let local = item.local
++                try? FileManager.default.removeItem(at: local)
++                try FileManager.default.moveItem(at: temporary, to: local)
++                DesktopCoverCache.shared.set(item.remote.absoluteString, to: local.path)
++            } catch {
++                if Task.isCancelled || !configured { return }
++                // Desktop unreachable or cover missing; retry on the next successful refresh.
++                return
++            }
++        }
++    }
++
+     private func refreshDownloads() {
+         var nextStatus: [String: DesktopDownloadStatus] = [:]
+         var local: [String: DesktopStreamSource] = [:]
+-- 
+2.42.0.windows.2
+

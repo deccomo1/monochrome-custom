@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 11:01:13 +1100
+Subject: [PATCH 08/11] Document faster iOS core CI build settings
+
+---
+ LOCAL_SYNC.md | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/LOCAL_SYNC.md b/LOCAL_SYNC.md
+index 8c23516..7b58bef 100644
+--- a/LOCAL_SYNC.md
++++ b/LOCAL_SYNC.md
+@@ -23,7 +23,7 @@ Source: `C:\Users\woori\OneDrive\Documents\monochromeMOBILE` (`deccomo1/mobile`
+ - **Local files in playlists:** desktop-synced (cloud and shared) playlists store local tracks with IDs like `local-<folder-relative path>`. On the phone, `DesktopLibraryStore` maps each `local-<path>` entry to the shared `desktop-*` track (by `localPath`, with an FNV-1a hash fallback matching `local_sync.rs`), hydrates playlist rows/covers with the phone's metadata and artwork, and registers the ID as an alias in `DesktopStreams`. Playback and downloads therefore use the phone's downloaded copy when present, or stream from Monochrome Desktop otherwise; playlist edits keep the `local-<path>` IDs so they still resolve on desktop.
+ - **Adding local files to playlists:** Local Files track rows have an add-to-playlist button, album sheets have **Add album to playlist**, and a playlist's `…` menu has **Add local files…** with a searchable multi-select picker. Tracks are stored in the portable `local-<path>` form (without desktop URL/token metadata) and sync back to desktop; the track menu for local entries offers Download to iPhone / Remove download instead of cloud actions.
+ - `ios/project.yml` allows local-network HTTP (`NSAppTransportSecurity.NSAllowsArbitraryLoads` + `NSAllowsLocalNetworking`) and updates the local-network usage text.
+-- `.github/workflows/build-ios-ipa.yml` builds an unsigned IPA on GitHub Actions (`macos-26-intel`, because arm64 runners were capacity-limited; installs XcodeGen from the release zip and the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`, builds only the device `aarch64-apple-ios` core slice, caches `core/target`, then archives and uploads the `ios-ipa` artifact).
++- `.github/workflows/build-ios-ipa.yml` builds an unsigned IPA on GitHub Actions (`macos-26-intel`, because arm64 runners were capacity-limited; installs XcodeGen from the release zip and the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`, builds only the device `aarch64-apple-ios` core slice, caches `core/target`, then archives and uploads the `ios-ipa` artifact). The CI release build skips full LTO (`--config profile.release.lto=false`, `codegen-units=16`, `opt-level=2`) so Rust core changes rebuild quickly on the Intel runner, and the cache key hashes `core/Cargo.lock`, `core/Cargo.toml` and `core/src/**/*.rs`.
+ 
+ ## Usage
+ 
+-- 
+2.42.0.windows.2
+

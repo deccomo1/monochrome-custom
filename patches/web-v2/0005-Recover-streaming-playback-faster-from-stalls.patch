@@ -1,0 +1,676 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 17:50:51 +1100
+Subject: [PATCH 5/5] Recover streaming playback faster from stalls
+
+---
+ src/engine/api/listen-source.test.ts | 14 ++++-
+ src/engine/api/listen-source.ts      | 48 ++++++++--------
+ src/engine/api/probe.ts              | 11 +++-
+ src/engine/api/session.ts            | 28 +++++++--
+ src/engine/playback/failover.test.ts | 64 +++++++++++++++++++++
+ src/engine/playback/failover.ts      | 50 ++++++++++++++++
+ src/engine/playback/listeners.ts     | 86 +++++++++++++++++++++++-----
+ src/engine/playback/player.ts        |  8 +--
+ src/engine/playback/recovery.ts      | 57 ++++++++++++++++--
+ 9 files changed, 307 insertions(+), 59 deletions(-)
+
+diff --git a/src/engine/api/listen-source.test.ts b/src/engine/api/listen-source.test.ts
+index cf3e905..cfa7acd 100644
+--- a/src/engine/api/listen-source.test.ts
++++ b/src/engine/api/listen-source.test.ts
+@@ -1,6 +1,6 @@
+ import { afterEach, describe, expect, test, vi } from 'vitest';
+ import { openAlternate, openListen } from '../downloads/source';
+-import { fetchListen, playUrl, requestPlay } from './listen-source';
++import { fetchListen, PLAY_TIMEOUT_MS, playUrl, requestPlay } from './listen-source';
+ 
+ const ID = '158277974031556608';
+ 
+@@ -98,6 +98,18 @@ describe('requestPlay', () => {
+         expect((await requestPlay(ID, 'HIGH')).rid).toBe('r1');
+         expect(asked).toHaveLength(2);
+     });
++
++    test('times out a play request that never answers', async () => {
++        vi.useFakeTimers();
++        const hang = (init?: RequestInit) =>
++            new Promise<Response>((_resolve, reject) =>
++                init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
++            );
++        serve([hang, play(2)]);
++        const pending = requestPlay(ID, 'HIGH');
++        await vi.advanceTimersByTimeAsync(PLAY_TIMEOUT_MS + 1_000);
++        expect((await pending).rid).toBe('r2');
++    });
+ });
+ 
+ describe('fetchListen', () => {
+diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
+index e1a191b..447ddd9 100644
+--- a/src/engine/api/listen-source.ts
++++ b/src/engine/api/listen-source.ts
+@@ -10,6 +10,7 @@ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from
+ const MAX_ATTEMPTS = 3;
+ const RATE_LIMIT_WAITS = 6;
+ const NETWORK_RETRIES = 2;
++export const PLAY_TIMEOUT_MS = 6_000;
+ 
+ export const PLAY_ROOT = `${API_ROOT}/v2/play`;
+ const REPORT_ROOT = `${API_ROOT}/v2/report`;
+@@ -63,6 +64,27 @@ const renewSession = async (url: string): Promise<void> => {
+     await ensurePlaybackSession(true);
+ };
+ 
++export const requestListen = async (
++    url: string,
++    signal: AbortSignal | undefined,
++    timeoutMs: number
++): Promise<Response> => {
++    if (!timeoutMs) return fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
++    const timer = new AbortController();
++    const id = setTimeout(() => timer.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
++    try {
++        return await fetch(url, {
++            cache: 'no-store',
++            signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
++        });
++    } catch (error) {
++        if (timer.signal.aborted && !signal?.aborted) throw timer.signal.reason;
++        throw error;
++    } finally {
++        clearTimeout(id);
++    }
++};
++
+ const servedQuality = (reply: PlayReply, requested: Quality): Quality => {
+     if (reply.lossless === true || reply.quality === 'lossless') return 'LOSSLESS';
+     if (reply.quality === 'low') return 'LOW';
+@@ -83,10 +105,7 @@ export const requestPlay = async (
+     for (;;) {
+         let response: Response;
+         try {
+-            response = await fetch(withPlaybackSession(sourceUrl), {
+-                cache: 'no-store',
+-                ...(signal ? { signal } : {}),
+-            });
++            response = await requestListen(withPlaybackSession(sourceUrl), signal, PLAY_TIMEOUT_MS);
+         } catch (error) {
+             if (signal?.aborted || isAbortError(error) || network >= NETWORK_RETRIES) throw error;
+             network += 1;
+@@ -160,27 +179,6 @@ interface FetchListenOptions extends RequestOptions {
+     timeoutMs?: number;
+ }
+ 
+-export const requestListen = async (
+-    url: string,
+-    signal: AbortSignal | undefined,
+-    timeoutMs: number
+-): Promise<Response> => {
+-    if (!timeoutMs) return fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
+-    const timer = new AbortController();
+-    const id = setTimeout(() => timer.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
+-    try {
+-        return await fetch(url, {
+-            cache: 'no-store',
+-            signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
+-        });
+-    } catch (error) {
+-        if (timer.signal.aborted && !signal?.aborted) throw timer.signal.reason;
+-        throw error;
+-    } finally {
+-        clearTimeout(id);
+-    }
+-};
+-
+ export const fetchListen = async (
+     id: string,
+     quality: Quality,
+diff --git a/src/engine/api/probe.ts b/src/engine/api/probe.ts
+index 71c0801..5390f29 100644
+--- a/src/engine/api/probe.ts
++++ b/src/engine/api/probe.ts
+@@ -5,6 +5,7 @@ type HeadInfo = Pick<StreamProbe, 'codec' | 'lossless'> &
+     Partial<Pick<StreamProbe, 'sampleRateHz' | 'channels' | 'bitDepth'>>;
+ 
+ const PROBE_BYTES = 42;
++const PROBE_TIMEOUT_MS = 5_000;
+ const cache = new Map<string, Promise<StreamProbe | null>>();
+ 
+ const parseHead = (bytes: Uint8Array): HeadInfo | null => {
+@@ -60,13 +61,19 @@ export const probeStream = (url: string, cacheKey = url): Promise<StreamProbe |
+     const cached = cache.get(cacheKey);
+     if (cached) return cached;
+     const request = (async () => {
++        const ranged = /^https?:/.test(url);
++        const controller = ranged ? new AbortController() : null;
++        const timer = controller ? setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS) : undefined;
+         try {
+-            const ranged = /^https?:/.test(url);
+-            const response = await fetch(url, ranged ? { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` } } : {});
++            const response = await fetch(url, {
++                ...(ranged ? { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` }, signal: controller!.signal } : {}),
++            });
+             if (!response.ok) return null;
+             return parseStreamHead(await readHead(response), ranged ? response.headers : undefined);
+         } catch {
+             return null;
++        } finally {
++            if (timer !== undefined) clearTimeout(timer);
+         }
+     })();
+     cache.set(cacheKey, request);
+diff --git a/src/engine/api/session.ts b/src/engine/api/session.ts
+index 4469a22..53018c8 100644
+--- a/src/engine/api/session.ts
++++ b/src/engine/api/session.ts
+@@ -9,6 +9,18 @@ const STORAGE_KEY = 'playback-session';
+ const RENEW_MARGIN_SECS = 30 * 60;
+ const EMPTY_SESSION_GRACE_SECS = 600;
+ const FAILURE_COOLDOWN_MS = 30_000;
++const SESSION_TIMEOUT_MS = 10_000;
++const PROBE_TIMEOUT_MS = 5_000;
++
++const fetchTimed = async (input: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
++    const controller = new AbortController();
++    const timer = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
++    try {
++        return await fetch(input, { ...init, signal: controller.signal });
++    } finally {
++        clearTimeout(timer);
++    }
++};
+ 
+ interface PlaybackSession {
+     session: string;
+@@ -44,11 +56,15 @@ const ACCESS_KEY: string = import.meta.env.VITE_PLAYBACK_KEY ?? '';
+ 
+ const createSession = async (solve: ChallengeSolver | null): Promise<PlaybackSession> => {
+     const body = ACCESS_KEY || !solve ? { key: ACCESS_KEY } : { token: await solve(TURNSTILE_SITE_KEY) };
+-    const response = await fetch(SESSION_ENDPOINT, {
+-        method: 'POST',
+-        headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify(body),
+-    });
++    const response = await fetchTimed(
++        SESSION_ENDPOINT,
++        {
++            method: 'POST',
++            headers: { 'Content-Type': 'application/json' },
++            body: JSON.stringify(body),
++        },
++        SESSION_TIMEOUT_MS
++    );
+     if (!response.ok) throw new Error(`session request failed: ${response.status}`);
+     const data = (await response.json()) as { session?: unknown; expires?: unknown };
+     const session = String(data.session || '');
+@@ -100,7 +116,7 @@ export type SessionProblem = 'rejected' | 'limited';
+ export const playbackSessionProblem = async (url: string): Promise<SessionProblem | null> => {
+     try {
+         if (!isProtected(new URL(url))) return null;
+-        const response = await fetch(url, { headers: { Range: 'bytes=0-0' } });
++        const response = await fetchTimed(url, { headers: { Range: 'bytes=0-0' } }, PROBE_TIMEOUT_MS);
+         if (response.status === 401) return 'rejected';
+         if (response.status === 429) return 'limited';
+         return null;
+diff --git a/src/engine/playback/failover.test.ts b/src/engine/playback/failover.test.ts
+index 8f6e9c5..583f062 100644
+--- a/src/engine/playback/failover.test.ts
++++ b/src/engine/playback/failover.test.ts
+@@ -5,11 +5,21 @@ import {
+     isDuplicateUnavailable,
+     isRetryableMediaError,
+     MAX_LISTEN_ATTEMPT,
++    MAX_RECOVERY_ATTEMPTS,
+     MID_PLAY_RETRIES,
+     MID_PLAY_WINDOW_MS,
+     nextListenAttempt,
++    nextRecoveryAttempt,
++    RECOVERY_BUDGET_MS,
++    RECOVERY_STABLE_S,
++    recoveryProgressed,
+     SESSION_RENEW_INTERVAL_MS,
++    shouldRecoverStall,
+     shouldRenewSession,
++    STALL_PREEMPT_BUFFER_S,
++    STALL_PREEMPT_GRACE_MS,
++    STALL_RECOVERY_MS,
++    STALL_TIMEOUT_MS,
+     UNAVAILABLE_DEDUPE_MS,
+ } from './failover';
+ 
+@@ -47,6 +57,60 @@ describe('mid-play recovery', () => {
+     });
+ });
+ 
++describe('stall recovery', () => {
++    const state = (overrides: Partial<Parameters<typeof shouldRecoverStall>[0]> = {}) => ({
++        starved: false,
++        loading: true,
++        bufferedAhead: 20,
++        stalledMs: 0,
++        played: true,
++        ...overrides,
++    });
++
++    test('waits for the startup grace while the first bytes are loading', () => {
++        expect(shouldRecoverStall(state({ played: false, starved: true, stalledMs: STALL_TIMEOUT_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ played: false, starved: true, stalledMs: STALL_TIMEOUT_MS }))).toBe(true);
++        expect(shouldRecoverStall(state({ played: false, bufferedAhead: 2, stalledMs: STALL_TIMEOUT_MS }))).toBe(false);
++    });
++
++    test('recovers a starved mid-play stream after the short timeout', () => {
++        expect(shouldRecoverStall(state({ starved: true, stalledMs: STALL_RECOVERY_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ starved: true, stalledMs: STALL_RECOVERY_MS }))).toBe(true);
++    });
++
++    test('pre-empts a stalled download only while the buffer is running low', () => {
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S + 1, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(false);
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(true);
++        expect(shouldRecoverStall(state({ bufferedAhead: STALL_PREEMPT_BUFFER_S, stalledMs: STALL_PREEMPT_GRACE_MS - 1 }))).toBe(false);
++        expect(shouldRecoverStall(state({ loading: false, bufferedAhead: 2, stalledMs: STALL_PREEMPT_GRACE_MS }))).toBe(false);
++    });
++});
++
++describe('recovery budget', () => {
++    test('counts attempts per track and gives up after the cap', () => {
++        let budget = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(budget?.attempts).toBe(1);
++        for (let i = 2; i <= MAX_RECOVERY_ATTEMPTS; i++) {
++            budget = nextRecoveryAttempt(budget, 't', 10, 1000 * i);
++        }
++        expect(budget?.attempts).toBe(MAX_RECOVERY_ATTEMPTS);
++        expect(nextRecoveryAttempt(budget, 't', 10, 10_000)).toBeNull();
++        expect(nextRecoveryAttempt(budget, 'u', 0, 10_000)?.attempts).toBe(1);
++    });
++
++    test('gives up when the time budget runs out', () => {
++        const first = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(nextRecoveryAttempt(first, 't', 10, RECOVERY_BUDGET_MS + 1)).toBeNull();
++    });
++
++    test('settles after playback advances past the stall point', () => {
++        const budget = nextRecoveryAttempt(null, 't', 10, 0);
++        expect(recoveryProgressed(budget, 't', 10 + RECOVERY_STABLE_S - 0.1)).toBe(false);
++        expect(recoveryProgressed(budget, 't', 10 + RECOVERY_STABLE_S)).toBe(true);
++        expect(recoveryProgressed(budget, 'u', 100)).toBe(false);
++    });
++});
++
+ describe('source failover', () => {
+     test('advances the listen attempt until the maximum', () => {
+         expect(nextListenAttempt(0)).toBe(1);
+diff --git a/src/engine/playback/failover.ts b/src/engine/playback/failover.ts
+index 5c1b004..39b27e5 100644
+--- a/src/engine/playback/failover.ts
++++ b/src/engine/playback/failover.ts
+@@ -4,6 +4,13 @@ export const MID_PLAY_WINDOW_MS = 60_000;
+ export const SESSION_RENEW_INTERVAL_MS = 60_000;
+ export const UNAVAILABLE_DEDUPE_MS = 30_000;
+ export const STALL_TIMEOUT_MS = 12_000;
++export const STALL_RECOVERY_MS = 3_000;
++export const STALL_PREEMPT_GRACE_MS = 6_000;
++export const STALL_PREEMPT_BUFFER_S = 8;
++export const MAX_RECOVERY_ATTEMPTS = 5;
++export const RECOVERY_BUDGET_MS = 20_000;
++export const RECOVERY_STABLE_S = 5;
++export const FAILURE_DEDUPE_MS = 2_000;
+ 
+ export interface MidPlayRecovery {
+     id: string;
+@@ -32,6 +39,49 @@ export const decideMidPlayRecovery = (
+     return { retry: true, state: next, delayMs: 750 * 2 ** (count - 1) };
+ };
+ 
++export interface StallState {
++    starved: boolean;
++    loading: boolean;
++    bufferedAhead: number;
++    stalledMs: number;
++    played: boolean;
++}
++
++// Decide when a silent media element should be reloaded. Before the current load has
++// actually produced audio, allow a longer first-byte grace; once audio was flowing, a
++// short buffer stall is enough to retry, and a download that stalls with a healthy
++// buffer is only pre-empted when the remaining audio runs low.
++export const shouldRecoverStall = (state: StallState): boolean => {
++    if (!state.played) return state.starved && state.stalledMs >= STALL_TIMEOUT_MS;
++    if (state.starved) return state.stalledMs >= STALL_RECOVERY_MS;
++    if (!state.loading) return false;
++    return state.stalledMs >= STALL_PREEMPT_GRACE_MS && state.bufferedAhead <= STALL_PREEMPT_BUFFER_S;
++};
++
++export interface RecoveryBudget {
++    trackId: string;
++    since: number;
++    attempts: number;
++    pos: number;
++}
++
++export const nextRecoveryAttempt = (
++    current: RecoveryBudget | null,
++    trackId: string,
++    pos: number,
++    now: number
++): RecoveryBudget | null => {
++    if (!current || current.trackId !== trackId) return { trackId, since: now, attempts: 1, pos };
++    if (current.attempts >= MAX_RECOVERY_ATTEMPTS || now - current.since > RECOVERY_BUDGET_MS) return null;
++    return { ...current, attempts: current.attempts + 1 };
++};
++
++export const recoveryProgressed = (
++    budget: RecoveryBudget | null,
++    trackId: string | null,
++    position: number
++): boolean => !!budget && budget.trackId === trackId && position >= budget.pos + RECOVERY_STABLE_S;
++
+ export const nextListenAttempt = (failedAttempt: number | null): number | null => {
+     if (failedAttempt === null) return null;
+     const attempt = failedAttempt + 1;
+diff --git a/src/engine/playback/listeners.ts b/src/engine/playback/listeners.ts
+index 6de1122..777dc67 100644
+--- a/src/engine/playback/listeners.ts
++++ b/src/engine/playback/listeners.ts
+@@ -4,7 +4,7 @@ import { addToHistory } from '@/engine/storage/history';
+ import { getSetting } from '@/engine/storage/settings';
+ import { SETTINGS } from '@/engine/storage/settings-schema';
+ import type { PlayerCore } from './core';
+-import { isRetryableMediaError, STALL_TIMEOUT_MS } from './failover';
++import { isRetryableMediaError, shouldRecoverStall, STALL_PREEMPT_BUFFER_S } from './failover';
+ import { setMediaPlaybackState } from './media-session';
+ import { savePosition } from './persistence';
+ import { MIN_LEADING_S } from './silence';
+@@ -12,6 +12,7 @@ import { MIN_LEADING_S } from './silence';
+ const BUFFERING_DELAY_MS = 350;
+ const HISTORY_AFTER_S = 10;
+ const POSITION_SAVE_MS = 3000;
++const STALL_POLL_MS = 500;
+ 
+ interface ListenerActions {
+     playNext(): void;
+@@ -77,34 +78,83 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+     const attach = (element: HTMLAudioElement) => {
+         const isActive = () => core.active === element;
+         let bufferTimer: ReturnType<typeof setTimeout> | undefined;
+-        let stallTimer: ReturnType<typeof setTimeout> | undefined;
++        let stallWatch: ReturnType<typeof setInterval> | undefined;
++        let stalledAt = 0;
++        let seenBufferedEnd = 0;
++        let playedSinceLoad = false;
+         const clearBuffering = () => {
+             clearTimeout(bufferTimer);
+             if (isActive()) core.setBuffering(false);
+         };
+         const clearStall = () => {
+-            clearTimeout(stallTimer);
+-            stallTimer = undefined;
++            if (stallWatch === undefined) return;
++            clearInterval(stallWatch);
++            stallWatch = undefined;
+         };
++        const bufferedEnd = (): number => {
++            const ranges = element.buffered;
++            return ranges.length ? ranges.end(ranges.length - 1) : 0;
++        };
++        const bufferedAhead = (): number => {
++            const ranges = element.buffered;
++            const time = element.currentTime;
++            for (let i = 0; i < ranges.length; i++) {
++                if (ranges.start(i) <= time + 0.25 && ranges.end(i) > time) return ranges.end(i) - time;
++            }
++            return 0;
++        };
++        const checkStall = () => {
++            if (!isActive() || element.paused || !element.src) {
++                clearStall();
++                return;
++            }
++            const now = Date.now();
++            const end = bufferedEnd();
++            const grew = end > seenBufferedEnd + 0.05;
++            if (grew) {
++                seenBufferedEnd = end;
++                stalledAt = now;
++            }
++            const ahead = Math.max(0, bufferedAhead());
++            if (grew && element.readyState >= 3 && ahead > STALL_PREEMPT_BUFFER_S) {
++                clearStall();
++                return;
++            }
++            const starved = element.readyState < 3;
++            if (
++                shouldRecoverStall({
++                    starved,
++                    loading: element.networkState === 2,
++                    bufferedAhead: ahead,
++                    stalledMs: now - stalledAt,
++                    played: playedSinceLoad,
++                })
++            ) {
++                clearStall();
++                const reason = starved ? 'starved' : `${ahead.toFixed(1)}s buffered`;
++                core.events.emit('log', `stall retry at ${(element.currentTime || 0).toFixed(1)} (${reason})`);
++                actions.retryStream();
++            }
++        };
++        const startStallWatch = () => {
++            if (stallWatch !== undefined || element.paused) return;
++            stalledAt = Date.now();
++            seenBufferedEnd = bufferedEnd();
++            stallWatch = setInterval(checkStall, STALL_POLL_MS);
++        };
++        const on = (type: string, listener: () => void) => element.addEventListener(type, listener);
+         const onWaiting = () => {
+             if (!isActive()) return;
+             clearTimeout(bufferTimer);
+             bufferTimer = setTimeout(() => {
+                 if (isActive() && element.readyState < 3) core.setBuffering(true);
+             }, BUFFERING_DELAY_MS);
+-            if (stallTimer || element.paused) return;
+-            const stalledAt = element.currentTime;
+-            stallTimer = setTimeout(() => {
+-                stallTimer = undefined;
+-                if (!isActive() || element.paused || !element.src) return;
+-                if (element.readyState >= 3 || element.currentTime !== stalledAt) return;
+-                actions.retryStream();
+-            }, STALL_TIMEOUT_MS);
++            startStallWatch();
+         };
+-        const on = (type: string, listener: () => void) => element.addEventListener(type, listener);
+         on('waiting', onWaiting);
+         on('stalled', onWaiting);
+         on('playing', () => {
++            playedSinceLoad = true;
+             clearBuffering();
+             clearStall();
+             if (!isActive()) return;
+@@ -116,6 +166,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+             core.updatePosition();
+         });
+         on('emptied', () => {
++            playedSinceLoad = false;
+             clearBuffering();
+             clearStall();
+         });
+@@ -124,12 +175,16 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('loadstart', () => {
+             if (!isActive()) return;
++            playedSinceLoad = false;
+             audioGraph.lag.refill();
+             historyLoggedId = null;
+         });
+         on('play', () => {
+             if (!isActive()) return;
+-            if (element.readyState < 3) core.setBuffering(true);
++            if (element.readyState < 3) {
++                core.setBuffering(true);
++                startStallWatch();
++            }
+             if (!audioGraph.isReady() && !core.native) {
+                 audioGraph.init(element);
+                 core.applyVolume();
+@@ -166,6 +221,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('ended', () => {
+             clearBuffering();
++            clearStall();
+             if (!isActive() || core.crossfading || core.mix.suppressesEnded(element)) return;
+             startedTrackId = null;
+             historyLoggedId = null;
+@@ -174,7 +230,6 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+             actions.playNext();
+         });
+         on('timeupdate', () => {
+-            if (stallTimer && element.readyState >= 3) clearStall();
+             if (isActive()) onTimeUpdate(element);
+         });
+         on('seeked', () => {
+@@ -198,6 +253,7 @@ export const attachListeners = (core: PlayerCore, actions: ListenerActions): voi
+         });
+         on('error', () => {
+             clearBuffering();
++            clearStall();
+             if (!isActive() || !element.src) return;
+             core.setLoading(false);
+             core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
+diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
+index fe0bfd3..42ac034 100644
+--- a/src/engine/playback/player.ts
++++ b/src/engine/playback/player.ts
+@@ -43,7 +43,7 @@ export class Player {
+         const core = this.core;
+         core.hooks = {
+             playNext: () => this.next(),
+-            recover: () => this.recovery.recoverMidPlay(),
++            recover: () => this.recovery.recoverLoadFailure(),
+             extendQueue: () => void this.extension.extendArtistIfNeeded(),
+         };
+         const muted = getSetting(SETTINGS.muted);
+@@ -162,9 +162,9 @@ export class Player {
+     async togglePlay(): Promise<void> {
+         const core = this.core;
+         const element = core.active;
+-        if (!(element.src || element.currentSrc) || element.error) {
++        if (!(element.src || element.currentSrc) || element.error || core.error) {
+             if (!core.track) return;
+-            const start = element.error ? (isWebKitGtk ? core.lastPosition : 0) : core.resumePosition;
++            const start = core.error || element.error ? core.lastPosition : core.resumePosition;
+             core.resumePosition = 0;
+             await core.playFromQueue(start);
+             return;
+@@ -172,7 +172,7 @@ export class Player {
+         if (element.paused) {
+             if (core.staleStream) return core.playFromQueue(element.currentTime);
+             void audioGraph.resume();
+-            await core.safePlay(element).catch(() => core.playFromQueue(0));
++            await core.safePlay(element).catch(() => core.playFromQueue(core.lastPosition));
+             return;
+         }
+         this.pause();
+diff --git a/src/engine/playback/recovery.ts b/src/engine/playback/recovery.ts
+index c847036..226e542 100644
+--- a/src/engine/playback/recovery.ts
++++ b/src/engine/playback/recovery.ts
+@@ -6,14 +6,30 @@ import {
+ } from '@/engine/api/session';
+ import { reportPlay } from '@/engine/api/listen-source';
+ import type { PlayerCore } from './core';
+-import { decideMidPlayRecovery, failureKey, nextListenAttempt, shouldRenewSession } from './failover';
++import {
++    decideMidPlayRecovery,
++    failureKey,
++    FAILURE_DEDUPE_MS,
++    nextListenAttempt,
++    nextRecoveryAttempt,
++    recoveryProgressed,
++    shouldRenewSession,
++    type RecoveryBudget,
++} from './failover';
+ 
+ export class Recovery {
+     private lastRenewAt = 0;
+     private checkingSession = false;
+-    private lastFailureKey: string | null = null;
++    private lastFailure: { key: string; at: number } | null = null;
++    private budget: RecoveryBudget | null = null;
+ 
+-    constructor(private readonly core: PlayerCore) {}
++    constructor(private readonly core: PlayerCore) {
++        core.events.on('time', () => {
++            if (!this.budget) return;
++            const at = core.active.currentTime || 0;
++            if (recoveryProgressed(this.budget, core.track?.id ?? null, at)) this.budget = null;
++        });
++    }
+ 
+     recoverMidPlay(): boolean {
+         const core = this.core;
+@@ -29,12 +45,35 @@ export class Recovery {
+         if (!decision.retry) return false;
+         const rec = decision.state;
+         core.setBuffering(true);
++        core.events.emit('log', `mid-play retry ${rec.count} at ${rec.pos.toFixed(1)}`);
+         setTimeout(() => {
+             if (core.track?.id === track.id && core.midPlayRecovery === rec) void core.playFromQueue(rec.pos);
+         }, decision.delayMs);
+         return true;
+     }
+ 
++    // Called from PlayerCore.reportUnavailable when a recovery load itself fails.
++    recoverLoadFailure(): boolean {
++        return this.tryRecover();
++    }
++
++    private tryRecover(): boolean {
++        const core = this.core;
++        const track = core.track;
++        if (!track) return false;
++        const budget = nextRecoveryAttempt(
++            this.budget,
++            track.id,
++            core.active.currentTime || 0,
++            Date.now()
++        );
++        if (!budget) return false;
++        this.budget = budget;
++        if (this.recoverMidPlay() || this.failover()) return true;
++        this.budget = null;
++        return false;
++    }
++
+     failover(): boolean {
+         const core = this.core;
+         const track = core.track;
+@@ -45,6 +84,7 @@ export class Recovery {
+         core.listenRetry = { id: track.id, attempt, failed: stream.rid };
+         core.preloader.discard(track.id);
+         core.setBuffering(true);
++        core.events.emit('log', `source failover ${attempt} from ${stream.rid ?? 'unknown'}`);
+         void core.playFromQueue(core.active.currentTime || 0, { gesture: true });
+         return true;
+     }
+@@ -73,11 +113,16 @@ export class Recovery {
+ 
+     private failStream(problem: SessionProblem | null = null): void {
+         const core = this.core;
+-        if (!problem && (this.recoverMidPlay() || this.failover())) return;
+         const key = failureKey(core.stream?.listenId ?? null, core.active.src, core.track?.id ?? null);
+-        if (key && key === this.lastFailureKey) return;
+-        this.lastFailureKey = key;
++        const now = Date.now();
++        if (key && this.lastFailure?.key === key && now - this.lastFailure.at < FAILURE_DEDUPE_MS) return;
++        if (!problem && this.tryRecover()) return;
++        this.budget = null;
++        this.lastFailure = key ? { key, at: now } : null;
++        core.listenRetry = null;
++        core.midPlayRecovery = null;
+         reportPlay(core.stream?.rid, { ok: false });
++        core.events.emit('log', `playback failed at ${(core.active.currentTime || 0).toFixed(1)}`);
+         core.active.pause();
+         core.setLoading(false);
+         const media = core.active.error;
+-- 
+2.42.0.windows.2
+

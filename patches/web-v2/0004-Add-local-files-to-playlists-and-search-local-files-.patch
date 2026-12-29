@@ -1,0 +1,1405 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 16:27:12 +1100
+Subject: [PATCH 4/5] Add local files to playlists and search local files in
+ CSV imports
+
+Local tracks in Local Files and local albums now expose a track menu with play next, add to queue, add to playlist and track info. Playlists and the playback queue persist only a folder-relative localPath locator (no File/blob URLs) and re-attach the live local track when loaded or when the folder scan becomes ready. CSV playlist imports match rows against scanned local files first, including a title fallback for untagged files, before falling back to the online catalog.
+---
+ src/app/mounts.tsx                            |   2 +
+ src/engine/import/csv-import.ts               |  19 +-
+ src/engine/import/import.test.ts              |  89 +++++++-
+ src/engine/import/match.ts                    |  42 ++++
+ src/engine/import/types.ts                    |   4 +
+ src/engine/local/hydrate.test.ts              | 205 ++++++++++++++++++
+ src/engine/local/hydrate.ts                   |  80 +++++++
+ src/engine/local/library.ts                   |  23 ++
+ src/engine/local/playlists.ts                 |  44 ++++
+ src/engine/local/scan.ts                      |   1 +
+ src/engine/playback/recommendations.ts        |  12 +-
+ src/engine/playback/stream.ts                 |  26 ++-
+ src/engine/storage/playlists.ts               |   3 +-
+ src/engine/storage/stored.ts                  |   5 +
+ src/engine/storage/wire.ts                    |  39 +++-
+ src/engine/types.ts                           |   2 +
+ src/features/home/useUserLibrary.ts           |   9 +-
+ src/features/library/LocalTrackList.tsx       |   3 +-
+ src/features/local-album/LocalAlbumTracks.tsx |   3 +-
+ src/features/player/NowPlaying.tsx            |   2 +-
+ src/features/player/PlayerActions.tsx         |   4 +-
+ src/features/player/PlayerBar.tsx             |   2 +-
+ src/features/queue/QueuePanel.tsx             |  32 +--
+ src/features/recent/index.tsx                 |  12 +-
+ src/features/shared/CollectionMenuItems.tsx   |  12 +-
+ src/features/shared/ConnectedTrackRow.tsx     |   2 +-
+ src/features/shared/SelectionBar.tsx          |  17 +-
+ src/features/shared/TrackMenu.tsx             |  33 ++-
+ src/features/shared/actions.ts                |  13 +-
+ src/features/shared/loaders.ts                |   5 +-
+ .../shared/playlistImport/runImport.ts        |  12 +-
+ src/features/userplaylist/PlaylistActions.tsx |  14 +-
+ .../userplaylist/RecommendedTracks.tsx        |   5 +-
+ src/features/userplaylist/usePlaylistData.ts  |  17 +-
+ 34 files changed, 725 insertions(+), 68 deletions(-)
+ create mode 100644 src/engine/local/hydrate.test.ts
+ create mode 100644 src/engine/local/hydrate.ts
+ create mode 100644 src/engine/local/playlists.ts
+
+diff --git a/src/app/mounts.tsx b/src/app/mounts.tsx
+index b595eb0..e33370c 100644
+--- a/src/app/mounts.tsx
++++ b/src/app/mounts.tsx
+@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
+ import { attachDesktopLog, attachDesktopTray, attachDiscordPresence } from '@/engine/desktop';
+ import { registerChallengeSolver } from '@/engine/api/session';
+ import { attachListeningTracker } from '@/engine/listening/tracker';
++import { attachLocalFilesToQueue } from '@/engine/local/playlists';
+ import { initOffline } from '@/engine/offline/library';
+ import { createPlaybackController, createPlaybackEvents } from '@/engine/playback/adapters';
+ import { getPlayer } from '@/engine/playback/player';
+@@ -126,6 +127,7 @@ const usePlaybackEngine = () => {
+             attachDesktopTray(),
+             attachDesktopLog(player),
+             attachOfflinePlaylistSync(),
++            attachLocalFilesToQueue(player),
+             installShortcuts(shortcutActions),
+         ];
+         void useAuth.getState().refresh();
+diff --git a/src/engine/import/csv-import.ts b/src/engine/import/csv-import.ts
+index d4cb044..ab64ca2 100644
+--- a/src/engine/import/csv-import.ts
++++ b/src/engine/import/csv-import.ts
+@@ -2,7 +2,7 @@ import type { Album, Artist, Track } from '../types';
+ import { i18n } from '@/i18n';
+ import type { MessageKey } from '@/i18n/keys';
+ import { readCsvDocument, type CsvFormat, type CsvItem } from './csv';
+-import { baseTitle, findBestMatch, isIsrcMatch } from './match';
++import { baseTitle, findBestMatch, findLocalTrackMatch, isIsrcMatch } from './match';
+ import { patientSearch, resolveAll, type Resolved } from './resolve';
+ import { catalogImportSearch, type ImportSearch } from './search';
+ import type { ImportOptions, MissingItem, ProgressHandler } from './types';
+@@ -33,17 +33,18 @@ type Match = { type: 'track'; item: Track } | { type: 'album'; item: Album } | {
+ export type TrackQuery = Pick<CsvItem, 'title' | 'artist' | 'album' | 'isrc' | 'explicit'>;
+ 
+ const findTrack = async (item: TrackQuery, search: ImportSearch, options: CsvOptions): Promise<Track | null> => {
++    const matchOptions = { strictArtistMatch: options.strictArtistMatch, strictAlbumMatch: options.strictAlbumMatch };
++    const query = { title: item.title, artist: item.artist, album: item.album, isrc: item.isrc, explicit: item.explicit };
++    // Check the scanned local folder first: local matches work offline and skip catalog lookups.
++    const local = options.localTracks?.length ? findLocalTrackMatch(options.localTracks, query, matchOptions) : null;
++    if (local) return local;
++
+     if (!item.title || !item.artist) {
+         if (!item.isrc) return null;
+         const hits = await search.tracks(item.isrc, options.signal);
+         return hits.find((track) => isIsrcMatch(track.isrc, item.isrc)) ?? null;
+     }
+-    const match = (candidates: readonly Track[]) =>
+-        findBestMatch(
+-            candidates,
+-            { title: item.title, artist: item.artist, album: item.album, isrc: item.isrc, explicit: item.explicit },
+-            { strictArtistMatch: options.strictArtistMatch, strictAlbumMatch: options.strictAlbumMatch }
+-        );
++    const match = (candidates: readonly Track[]) => findBestMatch(candidates, query, matchOptions);
+     const exact = match(await search.tracks(`"${item.title}" ${item.artist}`, options.signal));
+     const shorter = baseTitle(item.title);
+     if (exact || shorter === item.title) return exact;
+@@ -77,7 +78,9 @@ const findItem = async (item: CsvItem, search: ImportSearch, options: CsvOptions
+ };
+ 
+ const addMatch = (result: CsvImportResult, { favorite, playlistName }: CsvItem, match: Match): void => {
+-    if (favorite) result.favorites[match.type].add(match.item.id);
++    // Local files live outside the account library, so don't add them to favorites.
++    const localTrack = match.type === 'track' && match.item.source.type === 'local';
++    if (favorite && !localTrack) result.favorites[match.type].add(match.item.id);
+     if (match.type === 'album') result.albums.push(match.item);
+     else if (match.type === 'artist') result.artists.push(match.item);
+     else {
+diff --git a/src/engine/import/import.test.ts b/src/engine/import/import.test.ts
+index b5a75f7..c11a09c 100644
+--- a/src/engine/import/import.test.ts
++++ b/src/engine/import/import.test.ts
+@@ -7,7 +7,7 @@ import { readCsvDocument } from './csv';
+ import { importCsv, isLibraryImport } from './csv-import';
+ import { parseJspf, parseM3u, parseXmlPlaylist, parseXspf } from './formats';
+ import { importToLibrary, importToLiked } from './library';
+-import { findBestMatch, stringSimilarity } from './match';
++import { findBestMatch, findLocalTrackMatch, stringSimilarity } from './match';
+ import { missingTracksCsv, missingTracksFilename, missingTracksText } from './missing';
+ import { importPlaylistFile } from './playlist';
+ import type { ImportSearch } from './search';
+@@ -88,6 +88,93 @@ describe('matching', () => {
+     });
+ });
+ 
++const localTrack = (
++    path: string,
++    title: string,
++    artist: string,
++    album: string,
++    extra: Partial<Track> = {}
++): Track => ({
++    ...track(`local-${path}`, title, artist),
++    album: { id: '', title: album, cover: 'blob:cover', releaseDate: null, label: null, copyright: null },
++    source: { type: 'local', audioUrl: 'blob:audio', localPath: path, folder: '', albumTagged: album !== 'Unknown Album' },
++    ...extra,
++});
++
++describe('local file matching', () => {
++    test('findLocalTrackMatch matches title, artist, album and ISRC', () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation', {
++            isrc: 'USUM70742393',
++        });
++        expect(findLocalTrackMatch([local], { title: 'Flashing Lights', artist: 'Kanye West', album: 'Graduation' })).toBe(
++            local
++        );
++        expect(findLocalTrackMatch([local], { title: 'Other', artist: 'Nobody', isrc: 'USUM70742393' })).toBe(local);
++        expect(findLocalTrackMatch([local], { title: 'Flashing Lights', artist: 'Someone Else' })).toBeNull();
++        expect(
++            findLocalTrackMatch(
++                [local],
++                { title: 'Flashing Lights', artist: 'Kanye West', album: 'Other Album' },
++                { strictArtistMatch: true, strictAlbumMatch: true }
++            )
++        ).toBeNull();
++    });
++
++    test('findLocalTrackMatch falls back to a title match for untagged files', () => {
++        const untagged = localTrack('untagged.mp3', 'Untagged Song', 'Unknown Artist', 'Unknown Album', {
++            artists: [{ id: '', name: 'Unknown Artist' }],
++        });
++        expect(findLocalTrackMatch([untagged], { title: 'Untagged Song', artist: 'Some Artist', album: 'Some Album' })).toBe(
++            untagged
++        );
++        expect(findLocalTrackMatch([untagged], { title: 'Other Song', artist: 'Some Artist' })).toBeNull();
++    });
++
++    test('importCsv resolves rows against local files before searching the catalog', async () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation');
++        const remote = track('remote-1', 'Streaming Song', 'API Artist');
++        const search = fakeSearch([remote]);
++        const result = await importCsv(
++            'Track Name,Artist Name(s),Album,Playlist Name\n' +
++                '"Flashing Lights","Kanye West","Graduation","Mix"\n' +
++                '"Streaming Song","API Artist","API Album","Mix"',
++            { search, retryDelayMs: 0, strictArtistMatch: true, localTracks: [local] }
++        );
++        expect(result.tracks.map((item) => item.id)).toEqual([local.id, remote.id]);
++        expect(result.playlists.get('Mix')?.map((item) => item.id)).toEqual([local.id, remote.id]);
++        expect(search.queries).toEqual(['"Streaming Song" API Artist']);
++        expect(result.missingItems).toEqual([]);
++    });
++
++    test('importCsv matches untagged local files without calling the catalog', async () => {
++        const untagged = localTrack('untagged.mp3', 'Untagged Song', 'Unknown Artist', 'Unknown Album');
++        const search = fakeSearch([]);
++        const result = await importCsv('Track Name,Artist,Album,Playlist Name\nUntagged Song,Some Artist,Some Album,Mix', {
++            search,
++            retryDelayMs: 0,
++            strictArtistMatch: true,
++            localTracks: [untagged],
++        });
++        expect(result.tracks.map((item) => item.id)).toEqual([untagged.id]);
++        expect(search.queries).toEqual([]);
++    });
++
++    test('importCsv keeps local matches out of favorites in library imports', async () => {
++        const local = localTrack('Graduation/01.flac', 'Flashing Lights', 'Kanye West', 'Graduation');
++        const remote = track('remote-1', 'Stronger', 'Kanye West');
++        const search = fakeSearch([remote]);
++        const result = await importCsv(
++            'Type,Track Name,Artist,Album,Playlist Name\n' +
++                'Favorite Track,Flashing Lights,Kanye West,Graduation,Mix A\n' +
++                'Favorite Track,Stronger,Kanye West,Graduation,Mix B',
++            { search, retryDelayMs: 0, strictArtistMatch: true, localTracks: [local] }
++        );
++        expect(result.playlists.get('Mix A')?.map((item) => item.id)).toEqual([local.id]);
++        expect(result.playlists.get('Mix B')?.map((item) => item.id)).toEqual(['remote-1']);
++        expect([...result.favorites.track]).toEqual(['remote-1']);
++    });
++});
++
+ describe('CSV', () => {
+     test('maps headers, detects format and item types', () => {
+         const doc = readCsvDocument(
+diff --git a/src/engine/import/match.ts b/src/engine/import/match.ts
+index 1f61a86..cc42127 100644
+--- a/src/engine/import/match.ts
++++ b/src/engine/import/match.ts
+@@ -114,3 +114,45 @@ export const findBestMatch = (
+     }
+     return best && best.score >= MIN_SCORE ? best.track : null;
+ };
++
++const UNKNOWN_ALBUM = /^unknown album$/i;
++
++/**
++ * Match a CSV/import row against the scanned local files. Uses the regular
++ * matcher first, then falls back to an exact title match for untagged files
++ * whose artist tag is only "Unknown Artist".
++ */
++export const findLocalTrackMatch = (
++    candidates: readonly Track[],
++    query: MatchQuery,
++    options: MatchOptions = {}
++): Track | null => {
++    if (!candidates.length) return null;
++    const match = findBestMatch(candidates, query, options);
++    if (match) return match;
++    if (!query.title) return null;
++
++    const wantedTitle = normalizeForMatch(query.title);
++    if (!wantedTitle) return null;
++    const eligible = candidates.filter((track) => {
++        if (normalizeForMatch(track.title) !== wantedTitle) return false;
++        if (hasUnwantedVersion(track.title, query.title)) return false;
++
++        const names = artistNames(track);
++        const artistLabel = names.join(' ').trim().toLowerCase();
++        const unknownArtist = names.length === 0 || artistLabel === 'unknown artist';
++        if (!unknownArtist && query.artist) {
++            const artistMatches = splitArtists(query.artist).some((target) =>
++                names.some((name) => stringSimilarity(name, target) >= MIN_ARTIST)
++            );
++            if (!artistMatches) return false;
++        }
++
++        if (options.strictAlbumMatch && query.album) {
++            const album = track.album?.title?.trim() ?? '';
++            if (album && !UNKNOWN_ALBUM.test(album) && stringSimilarity(album, query.album) < MIN_ALBUM) return false;
++        }
++        return true;
++    });
++    return preferExplicit(eligible, query.explicit)[0] ?? null;
++};
+diff --git a/src/engine/import/types.ts b/src/engine/import/types.ts
+index 7c87875..54140e9 100644
+--- a/src/engine/import/types.ts
++++ b/src/engine/import/types.ts
+@@ -1,3 +1,5 @@
++import type { Track } from '../types';
++
+ export interface ImportProgress {
+     current: number;
+     total: number;
+@@ -26,4 +28,6 @@ export interface ImportOptions {
+     retryDelayMs?: number;
+     strictArtistMatch?: boolean;
+     strictAlbumMatch?: boolean;
++    /** Scanned local files to check before searching the online catalog. */
++    localTracks?: readonly Track[];
+ }
+diff --git a/src/engine/local/hydrate.test.ts b/src/engine/local/hydrate.test.ts
+new file mode 100644
+index 0000000..27a5c95
+--- /dev/null
++++ b/src/engine/local/hydrate.test.ts
+@@ -0,0 +1,205 @@
++import { describe, expect, test } from 'vitest';
++import { createEntry, type QueueSnapshot } from '@/engine/playback/queue-model';
++import { decodeTrack, encodeTrack } from '@/engine/storage/wire';
++import type { Track } from '@/engine/types';
++import { hydrateLocalQueue, hydrateLocalTracks, localPathOf } from './hydrate';
++
++const catalogTrack = (id = 'cat-1'): Track => ({
++    kind: 'track',
++    id,
++    title: 'Catalog Song',
++    version: null,
++    duration: 180,
++    explicit: false,
++    isrc: null,
++    artist: { id: 'a1', name: 'Artist' },
++    artists: [{ id: 'a1', name: 'Artist' }],
++    album: { id: 'al1', title: 'Album', cover: 'cover-id', releaseDate: null, label: null, copyright: null },
++    trackNumber: 1,
++    discNumber: 1,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: { type: 'catalog' },
++});
++
++const localTrack = (overrides: Partial<Track> = {}, source: Partial<Extract<Track['source'], { type: 'local' }>> = {}): Track => ({
++    kind: 'track',
++    id: 'local-Album/01 - Song.flac',
++    title: 'Song',
++    version: null,
++    duration: 201,
++    explicit: false,
++    isrc: null,
++    artist: { id: '', name: 'Artist' },
++    artists: [{ id: '', name: 'Artist' }],
++    album: { id: '', title: 'Album', cover: 'blob:cover', releaseDate: null, label: null, copyright: null },
++    trackNumber: 1,
++    discNumber: 1,
++    unavailable: false,
++    audioQuality: 'LOSSLESS',
++    recordingId: null,
++    copyrights: [],
++    source: {
++        type: 'local',
++        audioUrl: 'blob:audio',
++        localPath: 'Album/01 - Song.flac',
++        folder: 'Album',
++        albumArtist: 'Artist',
++        albumTagged: true,
++        ...source,
++    },
++    ...overrides,
++});
++
++const storedLocal = () =>
++    localTrack(
++        { album: { id: '', title: 'Album', cover: null, releaseDate: null, label: null, copyright: null } },
++        { audioUrl: '' }
++    );
++
++describe('local track hydration', () => {
++    test('localPathOf prefers the stored path and falls back to the id', () => {
++        expect(localPathOf(localTrack())).toBe('Album/01 - Song.flac');
++        const legacy = localTrack({}, { localPath: undefined });
++        expect(localPathOf(legacy)).toBe('Album/01 - Song.flac');
++        expect(localPathOf(catalogTrack())).toBe('');
++    });
++
++    test('replaces stored local tracks with live tracks (fresh audio URL, cover and probe)', () => {
++        const stored = storedLocal();
++        const probe = {
++            codec: 'flac' as const,
++            lossless: true,
++            sampleRateHz: 44100,
++            bitDepth: 16,
++            channels: 2,
++            bitrateKbps: null,
++            source: null,
++        };
++        const live = localTrack({}, { audioUrl: 'blob:fresh', probe });
++        const catalog = catalogTrack();
++
++        const [hydrated, untouched] = hydrateLocalTracks([stored, catalog], [live]);
++        expect(hydrated).toBe(live);
++        expect(hydrated?.source).toMatchObject({ type: 'local', audioUrl: 'blob:fresh' });
++        expect(hydrated?.album?.cover).toBe('blob:cover');
++        expect(untouched).toBe(catalog);
++    });
++
++    test('matches by id when the stored local track has no localPath', () => {
++        const stored = storedLocal();
++        stored.source = { type: 'local', audioUrl: '' };
++        const live = localTrack({}, { audioUrl: 'blob:fresh' });
++        expect(hydrateLocalTracks([stored], [live])[0]).toBe(live);
++    });
++
++    test('marks local tracks whose file is missing as unavailable and drops dead blob covers', () => {
++        const stored = storedLocal();
++        const other = localTrack({ id: 'local-Other/x.flac' }, { localPath: 'Other/x.flac' });
++        const [hydrated] = hydrateLocalTracks([stored], [other]);
++        expect(hydrated?.unavailable).toBe(true);
++        expect(hydrated?.source).toMatchObject({ type: 'local', audioUrl: '' });
++        expect(hydrated?.album?.cover).toBeNull();
++    });
++
++    test('returns the original tracks when there are no local entries', () => {
++        const tracks = [catalogTrack()];
++        expect(hydrateLocalTracks(tracks, [])).toEqual(tracks);
++    });
++});
++
++describe('local playback persistence (wire format)', () => {
++    test('stores the local locator but never blob audio/cover URLs', () => {
++        const live = localTrack();
++        const encoded = encodeTrack(live);
++        expect(encoded).toMatchObject({
++            id: live.id,
++            isLocal: true,
++            localPath: 'Album/01 - Song.flac',
++            folder: 'Album',
++            albumArtist: 'Artist',
++            albumTagged: true,
++            album: { cover: null },
++        });
++        expect(encoded.audioUrl).toBeUndefined();
++        expect(JSON.stringify(encoded)).not.toContain('blob:');
++
++        const decoded = decodeTrack(encoded);
++        expect(decoded.source).toMatchObject({
++            type: 'local',
++            audioUrl: '',
++            localPath: 'Album/01 - Song.flac',
++            folder: 'Album',
++            albumArtist: 'Artist',
++            albumTagged: true,
++        });
++        expect(decoded.id).toBe(live.id);
++    });
++
++    test('derives the local path from the id for legacy local entries', () => {
++        const decoded = decodeTrack({
++            id: 'local-Old Album/02 - Track.mp3',
++            title: 'Track',
++            album: { id: '', title: 'Old Album', cover: null },
++        });
++        expect(decoded.source).toMatchObject({
++            type: 'local',
++            audioUrl: '',
++            localPath: 'Old Album/02 - Track.mp3',
++            folder: 'Old Album',
++        });
++    });
++
++    test('leaves catalog tracks untouched', () => {
++        const encoded = encodeTrack(catalogTrack());
++        expect(encoded.isLocal).toBeUndefined();
++        expect(encoded.album?.cover).toBe('cover-id');
++        expect(decodeTrack(encoded).source).toEqual({ type: 'catalog' });
++    });
++});
++
++describe('local queue hydration', () => {
++    test('replaces local queue entries with live tracks, keeping entry uids, order and shuffle', () => {
++        const catalog = catalogTrack();
++        const stored = storedLocal();
++        const live = localTrack({}, { audioUrl: 'blob:fresh' });
++        const snapshot: QueueSnapshot = {
++            queue: [createEntry(catalog), createEntry(stored)],
++            shuffled: [createEntry(stored), createEntry(catalog)],
++            index: 1,
++            shuffle: true,
++            repeat: 2,
++        };
++
++        const next = hydrateLocalQueue(snapshot, [live]);
++        expect(next).not.toBeNull();
++        expect(next?.index).toBe(1);
++        expect(next?.shuffle).toBe(true);
++        expect(next?.repeat).toBe(2);
++        expect(next?.queue[0]).toBe(snapshot.queue[0]);
++        expect(next?.queue[1]?.uid).toBe(snapshot.queue[1]?.uid);
++        expect(next?.queue[1]?.track).toBe(live);
++        expect(next?.shuffled[0]?.uid).toBe(snapshot.shuffled[0]?.uid);
++        expect(next?.shuffled[0]?.track).toBe(live);
++    });
++
++    test('marks missing local queue entries unavailable and returns null when nothing changes', () => {
++        const stored = storedLocal();
++        const snapshot: QueueSnapshot = {
++            queue: [createEntry(stored)],
++            shuffled: [],
++            index: 0,
++            shuffle: false,
++            repeat: 0,
++        };
++        const missing = hydrateLocalQueue(snapshot, []);
++        expect(missing?.queue[0]?.track.unavailable).toBe(true);
++
++        const live = localTrack();
++        const hydratedSnapshot: QueueSnapshot = { ...snapshot, queue: [createEntry(live)] };
++        expect(hydrateLocalQueue(hydratedSnapshot, [live])).toBeNull();
++        expect(hydrateLocalQueue({ ...snapshot, queue: [createEntry(catalogTrack())] }, [])).toBeNull();
++    });
++});
+diff --git a/src/engine/local/hydrate.ts b/src/engine/local/hydrate.ts
+new file mode 100644
+index 0000000..22d956b
+--- /dev/null
++++ b/src/engine/local/hydrate.ts
+@@ -0,0 +1,80 @@
++import type { QueueSnapshot } from '@/engine/playback/queue-model';
++import type { Track } from '@/engine/types';
++
++export const isLocalTrack = (track: Track | null | undefined): boolean =>
++    !!track && track.source.type === 'local';
++
++const normalizePath = (value: string): string =>
++    value
++        .replace(/\\/g, '/')
++        .replace(/^\.?\/+/, '')
++        .trim();
++
++/** Folder-relative path for a local track, falling back to the id (`local-<path>`). */
++export const localPathOf = (track: Track): string => {
++    if (track.source.type !== 'local') return '';
++    const explicit = track.source.localPath;
++    if (explicit && explicit.trim()) return normalizePath(explicit);
++    return normalizePath(track.id.startsWith('local-') ? track.id.slice('local-'.length) : '');
++};
++
++const isBlobUrl = (value: string | null | undefined): boolean =>
++    typeof value === 'string' && value.startsWith('blob:');
++
++/**
++ * Swap stored local-file entries for the live tracks from the current folder
++ * scan (which carry fresh blob audio/cover URLs and the audio probe). Entries
++ * whose file is gone are kept but marked unavailable.
++ */
++export const hydrateLocalTracks = (tracks: readonly Track[], localTracks: readonly Track[]): Track[] => {
++    if (!tracks.some(isLocalTrack)) return [...tracks];
++
++    const byPath = new Map<string, Track>();
++    const byId = new Map<string, Track>();
++    for (const live of localTracks) {
++        if (!isLocalTrack(live)) continue;
++        const path = localPathOf(live).toLowerCase();
++        if (path && !byPath.has(path)) byPath.set(path, live);
++        if (!byId.has(live.id)) byId.set(live.id, live);
++    }
++
++    return tracks.map((track) => {
++        if (track.source.type !== 'local') return track;
++        const path = localPathOf(track).toLowerCase();
++        const live = (path && byPath.get(path)) || byId.get(track.id);
++        if (live) return live;
++
++        const cover = track.album?.cover;
++        return {
++            ...track,
++            unavailable: true,
++            source: { ...track.source, audioUrl: '' },
++            album: track.album && isBlobUrl(cover) ? { ...track.album, cover: null } : track.album,
++        };
++    });
++};
++
++/**
++ * Replace local entries in a persisted queue snapshot with live tracks while
++ * keeping queue order, shuffle order and entry uids intact. Returns null when
++ * nothing changed.
++ */
++export const hydrateLocalQueue = (snapshot: QueueSnapshot, localTracks: readonly Track[]): QueueSnapshot | null => {
++    const entries = [...snapshot.queue, ...snapshot.shuffled];
++    if (!entries.some((entry) => isLocalTrack(entry.track))) return null;
++
++    const hydrated = hydrateLocalTracks(
++        entries.map((entry) => entry.track),
++        localTracks
++    );
++    let changed = false;
++    const replace = (entry: QueueSnapshot['queue'][number], track: Track | undefined) => {
++        if (!track || track === entry.track) return entry;
++        changed = true;
++        return { ...entry, track };
++    };
++    const queue = snapshot.queue.map((entry, index) => replace(entry, hydrated[index]));
++    const offset = snapshot.queue.length;
++    const shuffled = snapshot.shuffled.map((entry, index) => replace(entry, hydrated[offset + index]));
++    return changed ? { ...snapshot, queue, shuffled } : null;
++};
+diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
+index 9c26b67..3ebf07d 100644
+--- a/src/engine/local/library.ts
++++ b/src/engine/local/library.ts
+@@ -79,6 +79,29 @@ const restore = async (): Promise<void> => {
+ 
+ export const initLocalFiles = (): Promise<void> => (initializing ??= restore());
+ 
++/**
++ * Start the local-folder scan if needed and wait until it settles. Returns the
++ * live local tracks (with fresh blob audio/cover URLs), or an empty list when
++ * no folder is available or access is still locked.
++ */
++export const readyLocalTracks = async (): Promise<readonly Track[]> => {
++    try {
++        await initLocalFiles();
++    } catch {
++        // A failed restore leaves the snapshot empty; callers treat that as no local files.
++    }
++    while (snapshot.status === 'scanning') {
++        await new Promise<void>((resolve) => {
++            const off = subscribeLocalFiles(() => {
++                if (snapshot.status === 'scanning') return;
++                off();
++                resolve();
++            });
++        });
++    }
++    return snapshot.tracks;
++};
++
+ export const loadSavedFolder = async (): Promise<void> => {
+     if (handle && (await permitted(handle, true))) await scan(handle);
+ };
+diff --git a/src/engine/local/playlists.ts b/src/engine/local/playlists.ts
+new file mode 100644
+index 0000000..c829e0e
+--- /dev/null
++++ b/src/engine/local/playlists.ts
+@@ -0,0 +1,44 @@
++import type { Player } from '@/engine/playback/player';
++import type { Track, Unsubscribe } from '@/engine/types';
++import { hydrateLocalQueue, hydrateLocalTracks, isLocalTrack } from './hydrate';
++import { initLocalFiles, localFilesSnapshot, readyLocalTracks, subscribeLocalFiles } from './library';
++
++/**
++ * Hydrate stored local tracks (playlists, recent history, etc.) against the
++ * live local folder scan, waiting for the scan when needed.
++ */
++export const resolveLocalTracks = async (tracks: readonly Track[]): Promise<Track[]> => {
++    if (!tracks.some(isLocalTrack)) return [...tracks];
++    return hydrateLocalTracks(tracks, await readyLocalTracks());
++};
++
++/**
++ * Update persisted local tracks in the player queue once the local folder is
++ * ready. Keeps queue order/shuffle/index and the current track in sync.
++ */
++export const hydratePlayerQueue = (player: Player): boolean => {
++    if (localFilesSnapshot().status !== 'ready') return false;
++    const core = player.core;
++    const next = hydrateLocalQueue(core.queue.snapshot(), localFilesSnapshot().tracks);
++    if (!next) return false;
++
++    const previousTrack = core.track;
++    core.queue.restore(next);
++    const current = core.queue.current?.track ?? null;
++    if (current && previousTrack?.id === current.id && previousTrack !== current) core.restoreTrack();
++    core.notify();
++    return true;
++};
++
++/**
++ * Start the local folder scan when the app boots and keep local queue entries
++ * hydrated whenever the scan finishes (also after the user loads a folder).
++ */
++export const attachLocalFilesToQueue = (player: Player): Unsubscribe => {
++    const sync = () => {
++        hydratePlayerQueue(player);
++    };
++    const off = subscribeLocalFiles(sync);
++    void initLocalFiles().then(sync, () => undefined);
++    return off;
++};
+diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
+index 5fbcd79..16262da 100644
+--- a/src/engine/local/scan.ts
++++ b/src/engine/local/scan.ts
+@@ -61,6 +61,7 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+         source: {
+             type: 'local',
+             audioUrl,
++            localPath: path,
+             ...(probe && { probe }),
+             albumArtist: tags?.albumArtist ?? null,
+             folder,
+diff --git a/src/engine/playback/recommendations.ts b/src/engine/playback/recommendations.ts
+index afdb3a9..81438e9 100644
+--- a/src/engine/playback/recommendations.ts
++++ b/src/engine/playback/recommendations.ts
+@@ -30,17 +30,21 @@ interface Library extends SeedSources {
+     playlists: readonly (readonly Track[])[];
+ }
+ 
++const catalogOnly = (tracks: readonly Track[]): Track[] =>
++    tracks.filter((track) => track.source.type !== 'local');
++
+ const loadLibrary = async (): Promise<Library> => {
+     const [favorites, playlists, history] = await Promise.all([
+         getFavorites('track'),
+         getPlaylists({ includeTracks: true }),
+         getHistory(),
+     ]);
++    const catalogHistory = catalogOnly(history.map((e) => e.track));
+     return {
+-        favoriteTracks: favorites,
+-        playlists: playlists.map((p) => p.tracks),
+-        playlistTracks: playlists.flatMap((p) => p.tracks),
+-        history: history.map((e) => e.track),
++        favoriteTracks: catalogOnly(favorites),
++        playlists: playlists.map((p) => catalogOnly(p.tracks)),
++        playlistTracks: playlists.flatMap((p) => catalogOnly(p.tracks)),
++        history: catalogHistory,
+     };
+ };
+ 
+diff --git a/src/engine/playback/stream.ts b/src/engine/playback/stream.ts
+index 40c1c3b..a069ce5 100644
+--- a/src/engine/playback/stream.ts
++++ b/src/engine/playback/stream.ts
+@@ -4,6 +4,8 @@ import { openAudioUrl } from '@/engine/api/direct-audio';
+ import { activeSource, type StreamSource } from '@/engine/api/source-choice';
+ import { withPlaybackSession } from '@/engine/api/session';
+ import { createMediaUrl, hasMediaServer, releaseMediaUrl } from '@/engine/audio/media-url';
++import { localPathOf } from '@/engine/local/hydrate';
++import { localFilesSnapshot, readyLocalTracks } from '@/engine/local/library';
+ import { offlineStream } from '@/engine/offline/library';
+ import { UrlPool } from '@/engine/offline/url-pool';
+ import type { ListenDescriptor, Quality, StreamProbe, Track } from '@/engine/types';
+@@ -59,6 +61,17 @@ const fetchBlobUrl = async (url: string): Promise<string> => {
+     }
+ };
+ 
++const liveLocalTrack = (track: Track, localTracks: readonly Track[]): Track | null => {
++    const path = localPathOf(track).toLowerCase();
++    return (
++        localTracks.find((live) => {
++            if (live.source.type !== 'local') return false;
++            if (live.id === track.id) return true;
++            return Boolean(path && localPathOf(live).toLowerCase() === path);
++        }) ?? null
++    );
++};
++
+ export const resolveStream = async (
+     track: Track,
+     quality: Quality,
+@@ -66,7 +79,18 @@ export const resolveStream = async (
+ ): Promise<StreamInfo> => {
+     const source = track.source;
+     if (source.type === 'podcast') return directInfo(await openAudioUrl(source.audioUrl));
+-    if (source.type === 'local') return directInfo(await localUrl(source.audioUrl));
++    if (source.type === 'local') {
++        let url = source.audioUrl;
++        if (!url) {
++            // A restored queue/playlist entry may not be hydrated yet: resolve the
++            // live file from the local folder scan (waiting if a scan is running).
++            const live =
++                liveLocalTrack(track, localFilesSnapshot().tracks) ?? liveLocalTrack(track, await readyLocalTracks());
++            url = live?.source.type === 'local' ? live.source.audioUrl : '';
++        }
++        if (!url) throw new NoSourceError();
++        return directInfo(await localUrl(url));
++    }
+     const offline = await offlineStream(track.id);
+     const chosen = activeSource(track.id);
+     const saved = offline && { ...directInfo(offline.url), quality: offline.quality, probe: offline.probe };
+diff --git a/src/engine/storage/playlists.ts b/src/engine/storage/playlists.ts
+index 643c159..cb67d8a 100644
+--- a/src/engine/storage/playlists.ts
++++ b/src/engine/storage/playlists.ts
+@@ -33,7 +33,8 @@ export const collageImages = (tracks: readonly Pick<StoredTrack, 'album'>[]): st
+ const withMetadata = (playlist: UserPlaylist): UserPlaylist => ({
+     ...playlist,
+     numberOfTracks: playlist.tracks.length,
+-    images: playlist.cover ? [] : collageImages(playlist.tracks),
++    // Local cover art uses blob URLs that die with the session; don't persist them.
++    images: playlist.cover ? [] : collageImages(playlist.tracks).filter((cover) => !cover.startsWith('blob:')),
+ });
+ 
+ const save = async (playlist: UserPlaylist, action: 'create' | 'update'): Promise<UserPlaylist> => {
+diff --git a/src/engine/storage/stored.ts b/src/engine/storage/stored.ts
+index faab0e6..f4ec8e7 100644
+--- a/src/engine/storage/stored.ts
++++ b/src/engine/storage/stored.ts
+@@ -41,6 +41,11 @@ export interface StoredTrack {
+     isTracker?: boolean | null;
+     trackerInfo?: Partial<TrackerInfo> | null;
+     audioUrl?: string | null;
++    isLocal?: boolean | null;
++    localPath?: string | null;
++    folder?: string | null;
++    albumArtist?: string | null;
++    albumTagged?: boolean | null;
+     isPodcast?: boolean | null;
+     enclosureUrl?: string | null;
+     enclosureType?: string | null;
+diff --git a/src/engine/storage/wire.ts b/src/engine/storage/wire.ts
+index ede168a..d7b474c 100644
+--- a/src/engine/storage/wire.ts
++++ b/src/engine/storage/wire.ts
+@@ -57,6 +57,12 @@ const trackerInfo = (raw: Partial<TrackerInfo> | null | undefined): TrackerInfo
+     availableLength: raw?.availableLength ?? '',
+ });
+ 
++const storedLocalPath = (raw: StoredTrack): string => {
++    if (typeof raw.localPath === 'string' && raw.localPath.trim()) return raw.localPath;
++    const id = String(raw.id ?? '');
++    return id.startsWith('local-') ? id.slice('local-'.length) : '';
++};
++
+ const decodeSource = (raw: StoredTrack): TrackSource => {
+     const id = String(raw.id);
+     if (raw.isTracker || id.startsWith('tracker-')) {
+@@ -72,6 +78,21 @@ const decodeSource = (raw: StoredTrack): TrackSource => {
+             publishedAt: Number(raw.publishedAt) || 0,
+         };
+     }
++    if (raw.isLocal || id.startsWith('local-')) {
++        // No audio URL is persisted for local files: the live track from the
++        // folder scan is re-attached whenever the playlist/queue loads.
++        const localPath = storedLocalPath(raw);
++        const folder =
++            raw.folder ?? (localPath.includes('/') ? localPath.slice(0, localPath.lastIndexOf('/')) : '');
++        return {
++            type: 'local',
++            audioUrl: '',
++            localPath,
++            folder,
++            albumArtist: raw.albumArtist ?? null,
++            albumTagged: raw.albumTagged ?? undefined,
++        };
++    }
+     return { type: 'catalog' };
+ };
+ 
+@@ -86,6 +107,15 @@ const encodeSource = (source: TrackSource): Partial<StoredTrack> => {
+             publishedAt: source.publishedAt,
+         };
+     }
++    if (source.type === 'local') {
++        return {
++            isLocal: true,
++            localPath: source.localPath || null,
++            folder: source.folder ?? '',
++            albumArtist: source.albumArtist ?? null,
++            albumTagged: source.albumTagged,
++        };
++    }
+     return {};
+ };
+ 
+@@ -132,6 +162,13 @@ export const decodeTrack = (raw: StoredTrack): Track => {
+     };
+ };
+ 
++const storedCover = (track: Track): string | null => {
++    const cover = track.album?.cover ?? null;
++    // Local cover art is a session-only blob URL; the live cover is re-attached on load.
++    if (track.source.type === 'local' && cover?.startsWith('blob:')) return null;
++    return cover;
++};
++
+ export const encodeTrack = (track: Track): StoredTrack => ({
+     id: track.id,
+     title: track.title,
+@@ -143,7 +180,7 @@ export const encodeTrack = (track: Track): StoredTrack => ({
+         ? {
+               id: track.album.id,
+               title: track.album.title,
+-              cover: track.album.cover,
++              cover: storedCover(track),
+               releaseDate: track.album.releaseDate,
+               label: track.album.label,
+               copyright: track.album.copyright,
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index 18322c6..b2aa95b 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -46,6 +46,8 @@ export type TrackSource =
+     | {
+           type: 'local';
+           audioUrl: string;
++          /** Folder-relative path inside the selected music folder. Used to re-attach the live file after reload. */
++          localPath?: string;
+           probe?: StreamProbe;
+           albumArtist?: string | null;
+           folder?: string;
+diff --git a/src/features/home/useUserLibrary.ts b/src/features/home/useUserLibrary.ts
+index 1171e6d..57ba594 100644
+--- a/src/features/home/useUserLibrary.ts
++++ b/src/features/home/useUserLibrary.ts
+@@ -1,14 +1,17 @@
+ import { getPlaylists } from '@/engine/storage/playlists';
++import type { Track } from '@/engine/types';
+ import { useLibrary } from '@/stores/library';
+ import type { UserLibrary } from './personalize';
+ 
+ export const loadUserLibrary = async (): Promise<UserLibrary> => {
+     const { favorites, favoriteIds, history } = useLibrary.getState();
+     const playlists = await getPlaylists({ includeTracks: true });
++    // Local files have no catalog ids, so keep them out of catalog recommendations.
++    const catalogOnly = (tracks: readonly Track[]) => tracks.filter((track) => track.source.type !== 'local');
+     return {
+-        playlistTracks: playlists.flatMap((playlist) => playlist.tracks),
+-        favoriteTracks: favorites.track,
+-        history: history.map((entry) => entry.track),
++        playlistTracks: catalogOnly(playlists.flatMap((playlist) => playlist.tracks)),
++        favoriteTracks: catalogOnly(favorites.track),
++        history: catalogOnly(history.map((entry) => entry.track)),
+         favoriteAlbumIds: favoriteIds.album,
+         favoriteArtistIds: favoriteIds.artist,
+     };
+diff --git a/src/features/library/LocalTrackList.tsx b/src/features/library/LocalTrackList.tsx
+index b7a1b39..6b994ff 100644
+--- a/src/features/library/LocalTrackList.tsx
++++ b/src/features/library/LocalTrackList.tsx
+@@ -1,6 +1,6 @@
+ import { useTranslation } from 'react-i18next';
+ import type { Track } from '@/engine/types';
+-import { coverSrc, playTracksFrom, type PlaySource } from '@/features/shared';
++import { coverSrc, playTracksFrom, TrackMenu, type PlaySource } from '@/features/shared';
+ import { formatTime } from '@/lib/format';
+ import { getTrackArtists } from '@/lib/track';
+ import { usePlayer } from '@/stores/player';
+@@ -35,6 +35,7 @@ export function LocalTrackList({ tracks, source }: LocalTrackListProps) {
+                     active={track.id === currentId}
+                     playing={track.id === currentId && playing}
+                     onPlay={() => play(track, index)}
++                    renderMenu={() => <TrackMenu track={track} />}
+                 />
+             ))}
+         </TrackList>
+diff --git a/src/features/local-album/LocalAlbumTracks.tsx b/src/features/local-album/LocalAlbumTracks.tsx
+index c8ea44f..129ae73 100644
+--- a/src/features/local-album/LocalAlbumTracks.tsx
++++ b/src/features/local-album/LocalAlbumTracks.tsx
+@@ -2,7 +2,7 @@ import { Disc3 } from 'lucide-react';
+ import { useTranslation } from 'react-i18next';
+ import type { LocalAlbum } from '@/engine/local/albums';
+ import type { Track } from '@/engine/types';
+-import { playTracksFrom, trackTitle, type PlaySource } from '@/features/shared';
++import { playTracksFrom, TrackMenu, trackTitle, type PlaySource } from '@/features/shared';
+ import { formatTime } from '@/lib/format';
+ import { getTrackArtists } from '@/lib/track';
+ import { usePlayer } from '@/stores/player';
+@@ -43,6 +43,7 @@ export function LocalAlbumTracks({ album }: { album: LocalAlbum }) {
+             active={track.id === currentId}
+             playing={track.id === currentId && playing}
+             onPlay={() => play(track)}
++            renderMenu={() => <TrackMenu track={track} />}
+         />
+     );
+ 
+diff --git a/src/features/player/NowPlaying.tsx b/src/features/player/NowPlaying.tsx
+index d3f747e..e4b2bfa 100644
+--- a/src/features/player/NowPlaying.tsx
++++ b/src/features/player/NowPlaying.tsx
+@@ -120,7 +120,7 @@ function MediaSection({ track, cover, className, controlsClassName, idle, onExit
+             <div className={clsx(styles.controls, controlsClassName)} data-idle-hold="">
+                 <SeekBar />
+                 <div className={styles.buttons}>
+-                    <LikeButton kind="track" item={track} size="md" />
++                    {track.source.type !== 'local' && <LikeButton kind="track" item={track} size="md" />}
+                     <TransportControls size="lg" />
+                     <AddToPlaylistButton track={track} />
+                 </div>
+diff --git a/src/features/player/PlayerActions.tsx b/src/features/player/PlayerActions.tsx
+index 9720dab..d8f0ca1 100644
+--- a/src/features/player/PlayerActions.tsx
++++ b/src/features/player/PlayerActions.tsx
+@@ -112,9 +112,9 @@ function DownloadControl({ track }: { track: Track }) {
+ export function TrackActions({ track }: { track: Track }) {
+     return (
+         <>
+-            <LikeButton kind="track" item={track} />
++            {track.source.type !== 'local' && <LikeButton kind="track" item={track} />}
+             <AddToPlaylistButton track={track} size="sm" />
+-            <DownloadButton track={track} />
++            {track.source.type !== 'local' && <DownloadButton track={track} />}
+         </>
+     );
+ }
+diff --git a/src/features/player/PlayerBar.tsx b/src/features/player/PlayerBar.tsx
+index 35dc2bd..ff46e3d 100644
+--- a/src/features/player/PlayerBar.tsx
++++ b/src/features/player/PlayerBar.tsx
+@@ -53,7 +53,7 @@ export function PlayerBar() {
+             </div>
+             <div className={styles.mobileActions}>
+                 <PartyButton />
+-                <LikeButton kind="track" item={track} />
++                {track.source.type !== 'local' && <LikeButton kind="track" item={track} />}
+                 <PanelToggle view="lyrics" />
+                 <AddToPlaylistButton track={track} size="sm" />
+                 <SleepTimerButton />
+diff --git a/src/features/queue/QueuePanel.tsx b/src/features/queue/QueuePanel.tsx
+index 2a4dde6..10a045a 100644
+--- a/src/features/queue/QueuePanel.tsx
++++ b/src/features/queue/QueuePanel.tsx
+@@ -31,8 +31,9 @@ function RadioToggle() {
+             aria-pressed={radio}
+             onClick={() => {
+                 const player = usePlayer.getState();
++                const seed = player.track && player.track.source.type !== 'local' ? [player.track] : [];
+                 if (radio) player.disableRadio();
+-                else void player.enableRadio(player.track ? [player.track] : []);
++                else void player.enableRadio(seed);
+             }}
+         />
+     );
+@@ -43,6 +44,7 @@ export function QueuePanel() {
+     const items = useQueue((state) => state.items);
+     const tracks = items.map((item) => item.track);
+     const empty = items.length === 0;
++    const downloadable = tracks.some((track) => track.source.type !== 'local');
+     return (
+         <>
+             <PanelHeader
+@@ -57,18 +59,22 @@ export function QueuePanel() {
+                         <RadioToggle />
+                         {!empty && (
+                             <>
+-                                <IconButton
+-                                    label={t('player.queue.download')}
+-                                    icon={<Download />}
+-                                    size="sm"
+-                                    onClick={() => downloadTracks(tracks)}
+-                                />
+-                                <IconButton
+-                                    label={t('player.queue.likeAll')}
+-                                    icon={<Heart />}
+-                                    size="sm"
+-                                    onClick={() => likeTracks(tracks)}
+-                                />
++                                {downloadable && (
++                                    <>
++                                        <IconButton
++                                            label={t('player.queue.download')}
++                                            icon={<Download />}
++                                            size="sm"
++                                            onClick={() => downloadTracks(tracks)}
++                                        />
++                                        <IconButton
++                                            label={t('player.queue.likeAll')}
++                                            icon={<Heart />}
++                                            size="sm"
++                                            onClick={() => likeTracks(tracks)}
++                                        />
++                                    </>
++                                )}
+                                 <IconButton
+                                     label={t('player.queue.addToPlaylist')}
+                                     icon={<ListPlus />}
+diff --git a/src/features/recent/index.tsx b/src/features/recent/index.tsx
+index 81e648d..b9a4c20 100644
+--- a/src/features/recent/index.tsx
++++ b/src/features/recent/index.tsx
+@@ -1,10 +1,13 @@
+ import { History, Trash2 } from 'lucide-react';
++import { useMemo } from 'react';
+ import { useTranslation } from 'react-i18next';
++import { hydrateLocalTracks } from '@/engine/local/hydrate';
+ import { ConnectedTrackList } from '@/features/shared';
+ import { i18n } from '@/i18n';
+ import { formatTime } from '@/i18n/format';
+ import { errorMessage } from '@/lib/error';
+ import { useLibrary } from '@/stores/library';
++import { useLocalFiles } from '@/stores/localFiles';
+ import { Button, confirm, EmptyState, PageHeader, Section, toast, TrackListSkeleton } from '@/ui';
+ import { groupByDay, type DayGroup } from './groupByDay';
+ import styles from './Recent.module.css';
+@@ -60,7 +63,14 @@ export default function RecentPage() {
+     const { t } = useTranslation();
+     const loaded = useLibrary((state) => state.loaded);
+     const history = useLibrary((state) => state.history);
+-    const groups = groupByDay(history);
++    const localTracks = useLocalFiles((state) => state.tracks);
++    const localReady = useLocalFiles((state) => state.status === 'ready');
++    // Re-attach live local files so tracks played from the local library stay playable here.
++    const groups = useMemo(() => {
++        const grouped = groupByDay(history);
++        if (!localReady) return grouped;
++        return grouped.map((group) => ({ ...group, tracks: hydrateLocalTracks(group.tracks, localTracks) }));
++    }, [history, localReady, localTracks]);
+ 
+     return (
+         <>
+diff --git a/src/features/shared/CollectionMenuItems.tsx b/src/features/shared/CollectionMenuItems.tsx
+index b5f7ceb..64f6a9d 100644
+--- a/src/features/shared/CollectionMenuItems.tsx
++++ b/src/features/shared/CollectionMenuItems.tsx
+@@ -78,9 +78,15 @@ export function CollectionMenuItems({
+                 <MenuItem
+                     icon={<Download />}
+                     onSelect={() =>
+-                        void withTracks(load, (tracks) =>
+-                            useDownloads.getState().downloadCollection(plan(tracks), { cover })
+-                        )()
++                        void withTracks(load, (tracks) => {
++                            // Local files are already on disk; only stream catalog tracks.
++                            const eligible = tracks.filter((track) => track.source.type !== 'local');
++                            if (!eligible.length) {
++                                toast.warning(i18n.t('shared.offline.nothingEligible'));
++                                return;
++                            }
++                            return useDownloads.getState().downloadCollection(plan(eligible), { cover });
++                        })()
+                     }
+                 >
+                     {t('common.actions.download')}
+diff --git a/src/features/shared/ConnectedTrackRow.tsx b/src/features/shared/ConnectedTrackRow.tsx
+index f17cab4..1e074bf 100644
+--- a/src/features/shared/ConnectedTrackRow.tsx
++++ b/src/features/shared/ConnectedTrackRow.tsx
+@@ -56,7 +56,7 @@ function RowActions({ track, sortHandle }: { track: Track; sortHandle?: Sortable
+                     <GripVertical />
+                 </button>
+             )}
+-            <LikeButton kind="track" item={track} className={styles.like} />
++            {track.source.type !== 'local' && <LikeButton kind="track" item={track} className={styles.like} />}
+         </>
+     );
+ }
+diff --git a/src/features/shared/SelectionBar.tsx b/src/features/shared/SelectionBar.tsx
+index 38bcf87..4787612 100644
+--- a/src/features/shared/SelectionBar.tsx
++++ b/src/features/shared/SelectionBar.tsx
+@@ -14,6 +14,7 @@ export function SelectionBar() {
+     const { t } = useTranslation();
+     const tracks = useSelection(useShallow((state) => selectedTracksOf(state.tracks, state.selected)));
+     if (!tracks.length) return null;
++    const hasCatalogTracks = tracks.some((track) => track.source.type !== 'local');
+ 
+     return (
+         <div role="toolbar" aria-label={t('shared.selection.label')} className={styles.bar}>
+@@ -30,12 +31,16 @@ export function SelectionBar() {
+                 <Button size="sm" pill icon={<ListPlus />} onClick={() => openAddToPlaylist(tracks)}>
+                     {t('common.actions.addToPlaylist')}
+                 </Button>
+-                <Button size="sm" pill icon={<Download />} onClick={() => void downloadTracks(tracks)}>
+-                    {t('common.actions.download')}
+-                </Button>
+-                <Button size="sm" pill icon={<Heart />} onClick={() => void likeTracks(tracks)}>
+-                    {t('common.actions.like')}
+-                </Button>
++                {hasCatalogTracks && (
++                    <>
++                        <Button size="sm" pill icon={<Download />} onClick={() => void downloadTracks(tracks)}>
++                            {t('common.actions.download')}
++                        </Button>
++                        <Button size="sm" pill icon={<Heart />} onClick={() => void likeTracks(tracks)}>
++                            {t('common.actions.like')}
++                        </Button>
++                    </>
++                )}
+             </div>
+             <Button size="sm" pill variant="ghost" icon={<X />} onClick={clearSelection}>
+                 {t('shared.selection.clear')}
+diff --git a/src/features/shared/TrackMenu.tsx b/src/features/shared/TrackMenu.tsx
+index 3f69520..75e849a 100644
+--- a/src/features/shared/TrackMenu.tsx
++++ b/src/features/shared/TrackMenu.tsx
+@@ -103,16 +103,21 @@ function QueueItems({ tracks }: { tracks: readonly Track[] }) {
+ 
+ function BulkTrackMenu({ tracks, onRemove }: { tracks: readonly Track[]; onRemove?: RemoveTracks }) {
+     const { t } = useTranslation();
++    const catalog = tracks.some((track) => track.source.type !== 'local');
+     return (
+         <>
+             <MenuLabel>{t('shared.selection.count', { count: tracks.length })}</MenuLabel>
+             <QueueItems tracks={tracks} />
+-            <MenuItem icon={<Heart />} onSelect={() => void likeTracks(tracks)}>
+-                {t('shared.menu.likeAll')}
+-            </MenuItem>
+-            <MenuItem icon={<Download />} onSelect={() => void downloadTracks(tracks)}>
+-                {t('common.actions.download')}
+-            </MenuItem>
++            {catalog && (
++                <>
++                    <MenuItem icon={<Heart />} onSelect={() => void likeTracks(tracks)}>
++                        {t('shared.menu.likeAll')}
++                    </MenuItem>
++                    <MenuItem icon={<Download />} onSelect={() => void downloadTracks(tracks)}>
++                        {t('common.actions.download')}
++                    </MenuItem>
++                </>
++            )}
+             {onRemove && <RemoveFromPlaylistItem onSelect={() => onRemove(tracks)} />}
+         </>
+     );
+@@ -248,8 +253,24 @@ function BlockItems({ track }: { track: Track }) {
+ }
+ 
+ export function TrackMenu({ track, selection, onRemove }: TrackMenuProps) {
++    const { t } = useTranslation();
+     if (selection && selection.length > 1) return <BulkTrackMenu tracks={selection} onRemove={onRemove} />;
+ 
++    // Local files live outside the catalog and the account library: only queue,
++    // playlist and info actions apply.
++    if (track.source.type === 'local') {
++        return (
++            <>
++                <QueueItems tracks={[track]} />
++                {onRemove && <RemoveFromPlaylistItem onSelect={() => onRemove([track])} />}
++                <MenuSeparator />
++                <MenuItem icon={<Info />} onSelect={() => openTrackInfo(track)}>
++                    {t('shared.menu.trackInfo')}
++                </MenuItem>
++            </>
++        );
++    }
++
+     return (
+         <>
+             <PlaybackItems track={track} />
+diff --git a/src/features/shared/actions.ts b/src/features/shared/actions.ts
+index d424bfe..0b5db04 100644
+--- a/src/features/shared/actions.ts
++++ b/src/features/shared/actions.ts
+@@ -52,11 +52,16 @@ export const startRadio = async (track: Track): Promise<void> => {
+     });
+ };
+ 
++// Local files are already on disk and have no catalog id to fetch or like.
++const catalogTracks = (tracks: readonly Track[]): Track[] =>
++    tracks.filter((track) => track.source.type !== 'local');
++
+ export const downloadTracks = async (tracks: readonly Track[]): Promise<void> => {
+     const { downloadTrack, downloadCollection } = useDownloads.getState();
+-    const [first] = tracks;
++    const eligible = catalogTracks(tracks);
++    const [first] = eligible;
+     if (!first) return;
+-    await (tracks.length === 1 ? downloadTrack(first) : downloadCollection(queuePlan(tracks)));
++    await (eligible.length === 1 ? downloadTrack(first) : downloadCollection(queuePlan(eligible)));
+ };
+ 
+ export const copyLink = async (path: string): Promise<void> => {
+@@ -100,7 +105,9 @@ export const toggleLike = async <K extends FavoriteKind>(kind: K, item: Favorite
+ };
+ 
+ export const likeTracks = async (tracks: readonly Track[]): Promise<void> => {
+-    const fresh = await addFavorites('track', tracks);
++    const eligible = catalogTracks(tracks);
++    if (!eligible.length) return;
++    const fresh = await addFavorites('track', eligible);
+     fresh.forEach((track) => loveOnLike(track, SCROBBLERS, reportScrobble));
+     toast.success(fresh.length ? likedMessage(fresh) : i18n.t('shared.actions.alreadyLiked'));
+ };
+diff --git a/src/features/shared/loaders.ts b/src/features/shared/loaders.ts
+index 3781903..5399eb4 100644
+--- a/src/features/shared/loaders.ts
++++ b/src/features/shared/loaders.ts
+@@ -1,4 +1,5 @@
+ import { getAlbum } from '@/engine/api/catalog';
++import { resolveLocalTracks } from '@/engine/local/playlists';
+ import { refreshSmartPlaylist } from '@/engine/smartplaylists/refresh';
+ import { getPlaylist } from '@/engine/storage/playlists';
+ import type { Album, Track, UserPlaylist } from '@/engine/types';
+@@ -7,5 +8,7 @@ export const loadAlbumTracks = async (album: Pick<Album, 'id'>): Promise<Track[]
+ 
+ export const loadUserPlaylistTracks = async (playlist: Pick<UserPlaylist, 'id'>): Promise<Track[]> => {
+     const stored = await getPlaylist(playlist.id);
+-    return stored ? (await refreshSmartPlaylist(stored)).tracks : [];
++    if (!stored) return [];
++    const resolved = await refreshSmartPlaylist(stored);
++    return resolveLocalTracks(resolved.tracks);
+ };
+diff --git a/src/features/shared/playlistImport/runImport.ts b/src/features/shared/playlistImport/runImport.ts
+index ccb346f..cb8b8e1 100644
+--- a/src/features/shared/playlistImport/runImport.ts
++++ b/src/features/shared/playlistImport/runImport.ts
+@@ -9,6 +9,7 @@ import {
+     type PlaylistFormat,
+     type ProgressHandler,
+ } from '@/engine/import';
++import { readyLocalTracks } from '@/engine/local/library';
+ import type { PlaylistLink, Track } from '@/engine/types';
+ import { i18n } from '@/i18n';
+ import { formatList } from '@/i18n/format';
+@@ -61,7 +62,16 @@ export const runImport = async (
+         const result = await importPlaylistFile(kind, text, { onProgress, signal });
+         return { tracks: result.tracks, missing: result.missingTracks, failed: result.failed, librarySummary: null };
+     }
+-    const result = await importCsv(text, { onProgress, signal, strictArtistMatch: true, strictAlbumMatch });
++    // CSV imports search the scanned local folder as well (except Liked Tracks,
++    // which only accepts catalog tracks). Waits for a running local scan.
++    const localTracks = toLiked ? [] : await readyLocalTracks();
++    const result = await importCsv(text, {
++        onProgress,
++        signal,
++        strictArtistMatch: true,
++        strictAlbumMatch,
++        localTracks,
++    });
+     const missing = result.missingItems.map((item) => ({
+         title: item.title,
+         artist: item.artist,
+diff --git a/src/features/userplaylist/PlaylistActions.tsx b/src/features/userplaylist/PlaylistActions.tsx
+index 2dba37b..d42e575 100644
+--- a/src/features/userplaylist/PlaylistActions.tsx
++++ b/src/features/userplaylist/PlaylistActions.tsx
+@@ -141,6 +141,7 @@ export function PlaylistActions({ playlist, tracks, owned, sort, onSortChange }:
+     const playback = usePlayCollection(source, () => tracks);
+     const path = userPlaylistPath(playlist.id);
+     const empty = !tracks.length;
++    const downloadable = tracks.filter((track) => track.source.type !== 'local');
+     const checking = useLinkCheck((state) => state.checking === playlist.id);
+ 
+     const remove = async () => {
+@@ -152,10 +153,15 @@ export function PlaylistActions({ playlist, tracks, owned, sort, onSortChange }:
+             playback={playback}
+             playLabel={t('common.actions.play')}
+             disabled={empty}
+-            onDownload={() =>
+-                void useDownloads
+-                    .getState()
+-                    .downloadCollection(playlistPlan(playlist.name, tracks, playlist.id), { cover: playlist.cover })
++            onDownload={
++                downloadable.length
++                    ? () =>
++                          void useDownloads
++                              .getState()
++                              .downloadCollection(playlistPlan(playlist.name, downloadable, playlist.id), {
++                                  cover: playlist.cover,
++                              })
++                    : undefined
+             }
+             menu={
+                 (owned || offlineSupported) && (
+diff --git a/src/features/userplaylist/RecommendedTracks.tsx b/src/features/userplaylist/RecommendedTracks.tsx
+index 3e6658b..31e8683 100644
+--- a/src/features/userplaylist/RecommendedTracks.tsx
++++ b/src/features/userplaylist/RecommendedTracks.tsx
+@@ -74,13 +74,14 @@ function RecommendationList({ playlist, query, tracks }: RecommendationListProps
+ export function RecommendedTracks({ playlist }: { playlist: UserPlaylist }) {
+     const { t } = useTranslation();
+     const [round, setRound] = useState(0);
+-    const seeds = playlist.tracks;
++    // Local files have no catalog id; only use streaming tracks as recommendation seeds.
++    const seeds = playlist.tracks.filter((track) => track.source.type !== 'local');
+     const query = useQuery(seeds.length ? `playlist-recs:${playlist.id}:${round}` : null, () =>
+         recommendedTracks(seeds, { limit: 20, skipCache: round > 0 })
+     );
+     if (!seeds.length) return null;
+ 
+-    const inPlaylist = new Set(seeds.map((track) => track.id));
++    const inPlaylist = new Set(playlist.tracks.map((track) => track.id));
+     const tracks = (query.data ?? []).filter((track) => !inPlaylist.has(track.id));
+     return (
+         <Section
+diff --git a/src/features/userplaylist/usePlaylistData.ts b/src/features/userplaylist/usePlaylistData.ts
+index 457be19..6fdff75 100644
+--- a/src/features/userplaylist/usePlaylistData.ts
++++ b/src/features/userplaylist/usePlaylistData.ts
+@@ -1,10 +1,12 @@
+ import { useEffect, useState } from 'react';
+ import { getPublicPlaylist } from '@/engine/accounts/profile';
++import { resolveLocalTracks } from '@/engine/local/playlists';
+ import { refreshSmartPlaylist } from '@/engine/smartplaylists/refresh';
+ import { getPlaylist } from '@/engine/storage/playlists';
+ import type { Id, UserPlaylist } from '@/engine/types';
+ import { toError } from '@/lib/error';
+ import { useLibrary } from '@/stores/library';
++import { useLocalFiles } from '@/stores/localFiles';
+ 
+ type PlaylistData =
+     | { status: 'loading' }
+@@ -16,7 +18,15 @@ type Loaded = { id: Id; version: string | null; data: PlaylistData };
+ 
+ const load = async (id: Id): Promise<PlaylistData> => {
+     const local = await getPlaylist(id);
+-    if (local) return { status: 'ready', playlist: await refreshSmartPlaylist(local), owned: true };
++    if (local) {
++        const playlist = await refreshSmartPlaylist(local);
++        // Re-attach live local files (audio URL, cover, probe) before rendering/playing.
++        return {
++            status: 'ready',
++            playlist: { ...playlist, tracks: await resolveLocalTracks(playlist.tracks) },
++            owned: true,
++        };
++    }
+     const remote = await getPublicPlaylist(id);
+     return remote ? { status: 'ready', playlist: remote, owned: false } : { status: 'missing' };
+ };
+@@ -26,6 +36,9 @@ export function usePlaylistData(id: Id): [PlaylistData, (playlist: UserPlaylist)
+         const playlist = state.playlists.find((item) => item.id === id);
+         return playlist ? `${playlist.updatedAt}:${playlist.shared?.rev ?? ''}` : null;
+     });
++    // Reload once a local folder scan becomes ready so local tracks hydrating
++    // after a locked scan turn playable without a manual refresh.
++    const localTracks = useLocalFiles((state) => (state.status === 'ready' ? state.tracks : null));
+     const [loaded, setLoaded] = useState<Loaded | null>(null);
+     const [attempt, setAttempt] = useState(0);
+ 
+@@ -38,7 +51,7 @@ export function usePlaylistData(id: Id): [PlaylistData, (playlist: UserPlaylist)
+         return () => {
+             cancelled = true;
+         };
+-    }, [id, version, attempt]);
++    }, [id, version, attempt, localTracks]);
+ 
+     const data: PlaylistData = loaded?.id === id ? loaded.data : { status: 'loading' };
+     const replace = (playlist: UserPlaylist) =>
+-- 
+2.42.0.windows.2
+

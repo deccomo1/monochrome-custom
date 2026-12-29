@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 12:46:49 +1100
+Subject: [PATCH 15/15] Bump app version/build for in-place updates and show
+ build number
+
+---
+ .github/workflows/build-ios-ipa.yml             | 2 ++
+ ios/Monochrome/Data/Updater.swift               | 2 ++
+ ios/Monochrome/UI/Screens/SettingsScreens.swift | 2 +-
+ ios/project.yml                                 | 4 ++--
+ 4 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/.github/workflows/build-ios-ipa.yml b/.github/workflows/build-ios-ipa.yml
+index 35a62ac..b7dfde6 100644
+--- a/.github/workflows/build-ios-ipa.yml
++++ b/.github/workflows/build-ios-ipa.yml
+@@ -78,6 +78,8 @@ jobs:
+             -configuration Release \
+             -destination 'generic/platform=iOS' \
+             -archivePath "$RUNNER_TEMP/Monochrome.xcarchive" \
++            MARKETING_VERSION=1.0.1 \
++            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+             CODE_SIGNING_ALLOWED=NO \
+             CODE_SIGNING_REQUIRED=NO
+ 
+diff --git a/ios/Monochrome/Data/Updater.swift b/ios/Monochrome/Data/Updater.swift
+index b89f7f1..28e7bf3 100644
+--- a/ios/Monochrome/Data/Updater.swift
++++ b/ios/Monochrome/Data/Updater.swift
+@@ -84,6 +84,8 @@ final class Updater {
+ 
+     static let shared = Updater()
+     static let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
++    static let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
++    static var displayVersion: String { "\(current) (\(build))" }
+ 
+     private(set) var state: State = .idle
+     private(set) var prompt = false
+diff --git a/ios/Monochrome/UI/Screens/SettingsScreens.swift b/ios/Monochrome/UI/Screens/SettingsScreens.swift
+index e4cd4ad..9f50517 100644
+--- a/ios/Monochrome/UI/Screens/SettingsScreens.swift
++++ b/ios/Monochrome/UI/Screens/SettingsScreens.swift
+@@ -234,7 +234,7 @@ private struct UpdatesGroup: View {
+ 
+     var body: some View {
+         GroupTitle(title: "Updates")
+-        SettingRow(title: String(localized: "Current version"), subtitle: Updater.current)
++        SettingRow(title: String(localized: "Current version"), subtitle: Updater.displayVersion)
+         SettingRow(title: String(localized: "Check for updates"), subtitle: status) { Task { await updater.check() } }
+             .disabled(updater.state == .checking)
+         SettingRow(title: String(localized: "Automatically check for updates"), subtitle: String(localized: "Check when the app opens, at most every 6 hours"), action: { updater.auto.toggle() }) {
+diff --git a/ios/project.yml b/ios/project.yml
+index 180d16f..110a9cc 100644
+--- a/ios/project.yml
++++ b/ios/project.yml
+@@ -10,8 +10,8 @@ settings:
+     SWIFT_VERSION: "6.0"
+     SWIFT_STRICT_CONCURRENCY: complete
+     CODE_SIGN_STYLE: Automatic
+-    MARKETING_VERSION: "1.0.0"
+-    CURRENT_PROJECT_VERSION: "1"
++    MARKETING_VERSION: "1.0.1"
++    CURRENT_PROJECT_VERSION: "2"
+     OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(HOME)=/h"
+     OTHER_CFLAGS: "$(inherited) -ffile-prefix-map=$(HOME)=/h"
+ packages:
+-- 
+2.42.0.windows.2
+

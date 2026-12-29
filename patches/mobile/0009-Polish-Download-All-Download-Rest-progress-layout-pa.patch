@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 18:03:26 +1100
+Subject: [PATCH 09/15] Polish Download All / Download Rest: progress, layout,
+ parallel transfers
+
+---
+ ios/Monochrome/Data/DesktopLibraryStore.swift |  41 +++++-
+ .../UI/Screens/DesktopLibraryScreen.swift     | 121 ++++++++++++------
+ 2 files changed, 120 insertions(+), 42 deletions(-)
+
+diff --git a/ios/Monochrome/Data/DesktopLibraryStore.swift b/ios/Monochrome/Data/DesktopLibraryStore.swift
+index e797551..0f0fa31 100644
+--- a/ios/Monochrome/Data/DesktopLibraryStore.swift
++++ b/ios/Monochrome/Data/DesktopLibraryStore.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import Observation
++import UIKit
+ 
+ struct DesktopLibraryPayload: Codable, Sendable {
+     struct TrackItem: Codable, Sendable {
+@@ -162,6 +163,7 @@ final class DesktopLibraryStore {
+     private(set) var lastAddress = ""
+     private(set) var lastToken = ""
+     private(set) var downloadStatus: [String: DesktopDownloadStatus] = [:]
++    private var collectionDownloads = 0
+ 
+     @ObservationIgnored private let defaults = UserDefaults.standard
+     @ObservationIgnored private var baseURL: URL?
+@@ -189,6 +191,11 @@ final class DesktopLibraryStore {
+         downloadStatus.values.filter { $0 == .downloaded }.count
+     }
+ 
++    /// True while a Download All / Download Rest / album download batch is running.
++    var isDownloadingCollection: Bool {
++        collectionDownloads > 0
++    }
++
+     func isDownloaded(_ trackId: String) -> Bool {
+         downloadStatus[trackId] == .downloaded
+     }
+@@ -370,9 +377,37 @@ final class DesktopLibraryStore {
+ 
+     /// Downloads every track that isn't already downloaded or currently downloading.
+     /// Used for both albums and the "Download All" / "Download Rest" library action.
+-    func downloadCollection(_ tracks: [Track]) async {
+-        for track in tracks where !isDownloaded(track.id) && !isDownloading(track.id) {
+-            await download(track: track)
++    /// Runs up to three transfers at a time and keeps the screen awake until the batch ends.
++    func downloadCollection(_ tracks: [Track], limit: Int = 3) async {
++        let queue = tracks.filter { !isDownloaded($0.id) && !isDownloading($0.id) }
++        guard !queue.isEmpty else { return }
++        collectionDownloads += 1
++        if collectionDownloads == 1 {
++            UIApplication.shared.isIdleTimerDisabled = true
++        }
++        defer {
++            collectionDownloads -= 1
++            if collectionDownloads == 0 {
++                UIApplication.shared.isIdleTimerDisabled = false
++            }
++        }
++        await withTaskGroup(of: Void.self) { group in
++            var iterator = queue.makeIterator()
++            var running = 0
++            let width = max(1, limit)
++            while running < width, let track = iterator.next() {
++                group.addTask { [weak self] in
++                    _ = await self?.download(track: track)
++                }
++                running += 1
++            }
++            while await group.next() != nil {
++                if let track = iterator.next() {
++                    group.addTask { [weak self] in
++                        _ = await self?.download(track: track)
++                    }
++                }
++            }
+         }
+     }
+ 
+diff --git a/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+index b52c1ee..a345c26 100644
+--- a/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
++++ b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+@@ -78,9 +78,9 @@ struct DesktopLibraryPage: View {
+     private var connected: some View {
+         let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
+         let allTracks = desktop.tracks
+-        let remainingDownloads = allTracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }.count
+         let hasDownloaded = allTracks.contains { desktop.isDownloaded($0.id) }
+-        let libraryDownloading = allTracks.contains { desktop.isDownloading($0.id) }
++        let allDownloaded = !allTracks.isEmpty && allTracks.allSatisfy { desktop.isDownloaded($0.id) }
++        let libraryDownloading = desktop.isDownloadingCollection
+         return ScrollView {
+             LazyVStack(alignment: .leading, spacing: 0) {
+                 HStack(spacing: 12) {
+@@ -96,7 +96,7 @@ struct DesktopLibraryPage: View {
+                     if desktop.loading {
+                         ProgressView().controlSize(.small).tint(Mono.muted)
+                     }
+-                    if desktop.downloadedCount > 0 {
++                    if desktop.downloadedCount > 0 && !libraryDownloading {
+                         Button {
+                             confirmRemoveDownloads = true
+                         } label: {
+@@ -157,31 +157,31 @@ struct DesktopLibraryPage: View {
+                         .padding(.top, 24)
+                     }
+                 } else {
+-                    HStack(spacing: 10) {
+-                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+-                            player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
+-                        }
+-                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+-                            player.play(desktop.tracks, from: String(localized: "Local Files"))
++                    VStack(alignment: .leading, spacing: 10) {
++                        HStack(spacing: 10) {
++                            PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
++                                player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
++                            }
++                            PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
++                                player.play(desktop.tracks, from: String(localized: "Local Files"))
++                            }
++                            Spacer(minLength: 0)
+                         }
+-                        PillButton(
++                        DownloadCollectionButton(
+                             title: libraryDownloading
+-                                ? String(localized: "Downloading…")
+-                                : remainingDownloads == 0
++                                ? String(localized: "Downloading \(desktop.downloadedCount) of \(allTracks.count)")
++                                : allDownloaded
+                                   ? String(localized: "Downloaded")
+                                   : hasDownloaded
+                                     ? String(localized: "Download Rest")
+                                     : String(localized: "Download All"),
+-                            icon: libraryDownloading
+-                                ? nil
+-                                : remainingDownloads == 0
+-                                  ? "checkmark.circle.fill"
+-                                  : "arrow.down.circle"
++                            icon: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle",
++                            busy: libraryDownloading,
++                            done: allDownloaded
+                         ) {
+-                            guard !libraryDownloading, remainingDownloads > 0 else { return }
++                            guard !libraryDownloading, !allDownloaded else { return }
+                             Task { await desktop.downloadLibrary(allTracks) }
+                         }
+-                        Spacer(minLength: 0)
+                     }
+                     .padding(.horizontal, 20)
+                     .padding(.top, 12)
+@@ -339,10 +339,6 @@ private struct DesktopAlbumSheet: View {
+     @Environment(DesktopLibraryStore.self) private var desktop
+     @Environment(\.dismiss) private var dismiss
+ 
+-    private var pendingDownloads: [Track] {
+-        tracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }
+-    }
+-
+     private var isDownloading: Bool {
+         tracks.contains { desktop.isDownloading($0.id) }
+     }
+@@ -351,6 +347,14 @@ private struct DesktopAlbumSheet: View {
+         tracks.contains { desktop.isDownloaded($0.id) }
+     }
+ 
++    private var allDownloaded: Bool {
++        !tracks.isEmpty && tracks.allSatisfy { desktop.isDownloaded($0.id) }
++    }
++
++    private var downloadedCount: Int {
++        tracks.filter { desktop.isDownloaded($0.id) }.count
++    }
++
+     var body: some View {
+         NavigationStack {
+             ScrollView {
+@@ -373,31 +377,31 @@ private struct DesktopAlbumSheet: View {
+                         Spacer(minLength: 0)
+                     }
+                     .padding(20)
+-                    HStack(spacing: 10) {
+-                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+-                            player.play(tracks, from: album.title)
+-                        }
+-                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+-                            player.play(tracks, shuffle: true, from: album.title)
++                    VStack(alignment: .leading, spacing: 10) {
++                        HStack(spacing: 10) {
++                            PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
++                                player.play(tracks, from: album.title)
++                            }
++                            PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
++                                player.play(tracks, shuffle: true, from: album.title)
++                            }
++                            Spacer(minLength: 0)
+                         }
+-                        PillButton(
++                        DownloadCollectionButton(
+                             title: isDownloading
+-                                ? String(localized: "Downloading…")
+-                                : pendingDownloads.isEmpty
++                                ? String(localized: "Downloading \(downloadedCount) of \(tracks.count)")
++                                : allDownloaded
+                                   ? String(localized: "Downloaded")
+                                   : hasDownloaded
+                                     ? String(localized: "Download Rest")
+                                     : String(localized: "Download"),
+-                            icon: isDownloading
+-                                ? nil
+-                                : pendingDownloads.isEmpty
+-                                  ? "checkmark.circle.fill"
+-                                  : "arrow.down.circle"
++                            icon: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle",
++                            busy: isDownloading,
++                            done: allDownloaded
+                         ) {
+-                            guard !isDownloading, !pendingDownloads.isEmpty else { return }
++                            guard !isDownloading, !allDownloaded else { return }
+                             Task { await desktop.downloadAlbum(tracks) }
+                         }
+-                        Spacer(minLength: 0)
+                     }
+                     .padding(.horizontal, 20)
+                     .padding(.bottom, 12)
+@@ -428,3 +432,42 @@ private struct DesktopAlbumSheet: View {
+         .sheetChrome()
+     }
+ }
++
++private struct DownloadCollectionButton: View {
++    let title: String
++    let icon: String
++    let busy: Bool
++    let done: Bool
++    let action: () -> Void
++    @Environment(\.accent) private var accent
++
++    var body: some View {
++        Button(action: action) {
++            HStack(spacing: 8) {
++                if busy {
++                    ProgressView()
++                        .controlSize(.small)
++                        .tint(Mono.muted)
++                } else {
++                    Image(systemName: icon)
++                        .font(.system(size: 15, weight: .semibold))
++                        .foregroundStyle(done ? accent : Mono.text)
++                }
++                Text(title)
++                    .mono(.labelLarge)
++                    .foregroundStyle(done && !busy ? Mono.muted : Mono.text)
++                    .lineLimit(1)
++                    .minimumScaleFactor(0.8)
++                Spacer(minLength: 0)
++            }
++            .padding(.horizontal, 18)
++            .padding(.vertical, 10)
++            .frame(maxWidth: .infinity)
++            .contentShape(Capsule())
++            .glassChip(selected: false)
++        }
++        .buttonStyle(PressStyle())
++        .disabled(busy || done)
++        .accessibilityLabel(title)
++    }
++}
+-- 
+2.42.0.windows.2
+

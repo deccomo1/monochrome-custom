@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 15:13:29 +1100
+Subject: [PATCH 3/5] Add desktop phone sync panel for local files
+
+---
+ src/engine/desktop/localSync.ts           |  31 ++++
+ src/features/library/DesktopSyncPanel.tsx | 182 ++++++++++++++++++++++
+ src/features/library/Library.module.css   | 106 +++++++++++++
+ src/features/library/LocalFilesTab.tsx    |  47 +++---
+ src/i18n/locales/en/library.json          |  18 ++-
+ 5 files changed, 362 insertions(+), 22 deletions(-)
+ create mode 100644 src/engine/desktop/localSync.ts
+ create mode 100644 src/features/library/DesktopSyncPanel.tsx
+
+diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
+new file mode 100644
+index 0000000..2511fe8
+--- /dev/null
++++ b/src/engine/desktop/localSync.ts
+@@ -0,0 +1,31 @@
++export interface LocalSyncStatus {
++    folder: string | null;
++    url: string | null;
++    token: string;
++    scanning: boolean;
++    trackCount: number;
++    albumCount: number;
++    error: string | null;
++}
++
++type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
++
++const tauri = (): Invoke | null =>
++    (window as { __TAURI_INTERNALS__?: { invoke?: Invoke } }).__TAURI_INTERNALS__?.invoke ?? null;
++
++export const localSyncSupported = (): boolean => tauri() !== null;
++
++const call = async (cmd: string): Promise<LocalSyncStatus | null> => {
++    const invoke = tauri();
++    if (!invoke) return null;
++    try {
++        return (await invoke(cmd)) as LocalSyncStatus;
++    } catch {
++        return null;
++    }
++};
++
++export const localSyncStatus = (): Promise<LocalSyncStatus | null> => call('local_sync_status');
++export const localSyncChooseFolder = (): Promise<LocalSyncStatus | null> => call('local_sync_choose_folder');
++export const localSyncRescan = (): Promise<LocalSyncStatus | null> => call('local_sync_rescan');
++export const localSyncClear = (): Promise<LocalSyncStatus | null> => call('local_sync_clear');
+diff --git a/src/features/library/DesktopSyncPanel.tsx b/src/features/library/DesktopSyncPanel.tsx
+new file mode 100644
+index 0000000..8b15c54
+--- /dev/null
++++ b/src/features/library/DesktopSyncPanel.tsx
+@@ -0,0 +1,182 @@
++import { Check, Copy, RefreshCw, Smartphone } from 'lucide-react';
++import { useEffect, useRef, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import {
++    localSyncChooseFolder,
++    localSyncClear,
++    localSyncRescan,
++    localSyncStatus,
++    localSyncSupported,
++    type LocalSyncStatus,
++} from '@/engine/desktop/localSync';
++import { Button, Spinner, toast } from '@/ui';
++import styles from './Library.module.css';
++
++export function DesktopSyncPanel() {
++    const { t } = useTranslation();
++    const supported = localSyncSupported();
++    const [status, setStatus] = useState<LocalSyncStatus | null>(null);
++    const [busy, setBusy] = useState(false);
++    const [copied, setCopied] = useState<string | null>(null);
++    const mounted = useRef(true);
++
++    useEffect(() => {
++        mounted.current = true;
++        return () => {
++            mounted.current = false;
++        };
++    }, []);
++
++    useEffect(() => {
++        if (!supported) return;
++        let cancelled = false;
++        const refresh = async () => {
++            const next = await localSyncStatus();
++            if (!cancelled && next) setStatus(next);
++        };
++        void refresh();
++        const timer = setInterval(() => void refresh(), 2000);
++        return () => {
++            cancelled = true;
++            clearInterval(timer);
++        };
++    }, [supported]);
++
++    if (!supported) return null;
++
++    const run = async (work: () => Promise<LocalSyncStatus | null>) => {
++        if (busy) return;
++        setBusy(true);
++        try {
++            const next = await work();
++            if (mounted.current && next) setStatus(next);
++        } finally {
++            if (mounted.current) setBusy(false);
++        }
++    };
++
++    const copy = async (key: string, value: string) => {
++        try {
++            await navigator.clipboard.writeText(value);
++            setCopied(key);
++            toast.success(t('library.local.sync.copied'));
++            setTimeout(() => mounted.current && setCopied((current) => (current === key ? null : current)), 1500);
++        } catch {
++            // Clipboard access can be blocked; the value stays selectable in the UI.
++        }
++    };
++
++    const ready = Boolean(status?.folder && status.url && !status.error);
++    const scanning = Boolean(status?.scanning);
++
++    return (
++        <div className={styles.syncPanel}>
++            <div className={styles.syncInfo}>
++                <span className={styles.syncIcon} aria-hidden="true">
++                    <Smartphone />
++                </span>
++                <div className={styles.syncText}>
++                    <span className={styles.syncTitle}>{t('library.local.sync.title')}</span>
++                    <span className={styles.syncDesc}>
++                        {!status?.folder
++                            ? t('library.local.sync.description')
++                            : scanning
++                              ? t('library.local.sync.scanning', { folder: status.folder })
++                              : status.error
++                                ? status.error
++                                : t('library.local.sync.ready', {
++                                      folder: status.folder,
++                                      count: status.albumCount,
++                                      tracks: status.trackCount,
++                                  })}
++                    </span>
++                    {ready && <span className={styles.syncDesc}>{t('library.local.sync.instructions')}</span>}
++                </div>
++            </div>
++
++            {ready && status?.url ? (
++                <>
++                    <div className={styles.syncCredentials}>
++                        <span className={styles.syncField}>
++                            <span className={styles.syncFieldLabel}>{t('library.local.sync.address')}</span>
++                            <button
++                                type="button"
++                                className={styles.syncValue}
++                                title={t('library.local.sync.copy')}
++                                onClick={() => void copy('url', status?.url ?? '')}
++                            >
++                                {status.url}
++                                {copied === 'url' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
++                            </button>
++                        </span>
++                        <span className={styles.syncField}>
++                            <span className={styles.syncFieldLabel}>{t('library.local.sync.pairingCode')}</span>
++                            <button
++                                type="button"
++                                className={styles.syncValue}
++                                title={t('library.local.sync.copy')}
++                                onClick={() => void copy('token', status.token)}
++                            >
++                                {status.token}
++                                {copied === 'token' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
++                            </button>
++                        </span>
++                    </div>
++                    <div className={styles.syncActions}>
++                        <Button
++                            size="sm"
++                            variant="ghost"
++                            icon={<RefreshCw />}
++                            disabled={busy || scanning}
++                            onClick={() => void run(localSyncRescan)}
++                        >
++                            {t('library.local.sync.rescan')}
++                        </Button>
++                        <Button
++                            size="sm"
++                            variant="ghost"
++                            disabled={busy}
++                            onClick={() => void run(localSyncClear)}
++                        >
++                            {t('library.local.sync.stop')}
++                        </Button>
++                    </div>
++                </>
++            ) : (
++                <div className={styles.syncActions}>
++                    {!status?.folder ? (
++                        <Button
++                            size="sm"
++                            variant="primary"
++                            disabled={busy}
++                            icon={<Smartphone />}
++                            onClick={() => void run(localSyncChooseFolder)}
++                        >
++                            {t('library.local.sync.chooseFolder')}
++                        </Button>
++                    ) : (
++                        <>
++                            <Button
++                                size="sm"
++                                variant="ghost"
++                                disabled={busy}
++                                onClick={() => void run(localSyncChooseFolder)}
++                            >
++                                {t('library.local.sync.chooseDifferent')}
++                            </Button>
++                            <Button
++                                size="sm"
++                                variant="ghost"
++                                disabled={busy}
++                                onClick={() => void run(localSyncClear)}
++                            >
++                                {t('library.local.sync.stop')}
++                            </Button>
++                        </>
++                    )}
++                    {scanning && <Spinner size="sm" />}
++                </div>
++            )}
++        </div>
++    );
++}
+diff --git a/src/features/library/Library.module.css b/src/features/library/Library.module.css
+index e272e7d..59f2417 100644
+--- a/src/features/library/Library.module.css
++++ b/src/features/library/Library.module.css
+@@ -132,3 +132,109 @@
+     display: flex;
+     gap: var(--space-1);
+ }
++
++.syncPanel {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-3) var(--space-4);
++    margin-bottom: var(--space-4);
++    padding: var(--space-3) var(--space-4);
++    border: 1px solid var(--color-border);
++    border-radius: var(--radius-md);
++    background: var(--color-surface);
++}
++
++.syncInfo {
++    display: flex;
++    flex: 1 1 18rem;
++    align-items: center;
++    gap: var(--space-3);
++    min-width: 0;
++}
++
++.syncIcon {
++    display: grid;
++    flex-shrink: 0;
++    place-items: center;
++    width: 2.5rem;
++    height: 2.5rem;
++    border-radius: var(--radius-full);
++    background: var(--color-surface-2);
++    color: var(--color-muted);
++}
++
++.syncIcon svg {
++    width: 1.25rem;
++    height: 1.25rem;
++}
++
++.syncText {
++    display: flex;
++    flex-direction: column;
++    gap: 2px;
++    min-width: 0;
++}
++
++.syncTitle {
++    color: var(--color-fg);
++    font-size: var(--text-sm);
++    font-weight: var(--weight-semibold);
++}
++
++.syncDesc {
++    color: var(--color-muted);
++    font-size: var(--text-xs);
++    line-height: var(--leading-snug);
++}
++
++.syncCredentials {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-2) var(--space-4);
++}
++
++.syncField {
++    display: inline-flex;
++    align-items: center;
++    gap: var(--space-2);
++}
++
++.syncFieldLabel {
++    color: var(--color-muted);
++    font-size: var(--text-xs);
++}
++
++.syncValue {
++    display: inline-flex;
++    align-items: center;
++    gap: 6px;
++    padding: 4px 8px;
++    border: none;
++    border-radius: var(--radius-sm);
++    background: var(--color-surface-2);
++    color: var(--color-fg);
++    font: inherit;
++    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
++    font-size: var(--text-xs);
++    cursor: pointer;
++}
++
++.syncValue:hover {
++    background: var(--color-raised, var(--color-surface-2));
++}
++
++.syncValue svg {
++    width: 12px;
++    height: 12px;
++    color: var(--color-muted);
++}
++
++.syncActions {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: var(--space-2);
++    margin-inline-start: auto;
++}
+diff --git a/src/features/library/LocalFilesTab.tsx b/src/features/library/LocalFilesTab.tsx
+index 205355d..5ac7eaa 100644
+--- a/src/features/library/LocalFilesTab.tsx
++++ b/src/features/library/LocalFilesTab.tsx
+@@ -11,6 +11,7 @@ import { errorMessage } from '@/lib/error';
+ import { getTrackArtists } from '@/lib/track';
+ import { useLocalFiles } from '@/stores/localFiles';
+ import { Button, EmptyState, MediaGrid, Spinner, TextLink, ToggleGroup, toast } from '@/ui';
++import { DesktopSyncPanel } from './DesktopSyncPanel';
+ import styles from './Library.module.css';
+ import { LocalTrackList } from './LocalTrackList';
+ import { useLocalView } from './localView';
+@@ -60,33 +61,37 @@ function LocalFiles({ query }: { query: string }) {
+         report(initLocalFiles());
+     }, []);
+ 
+-    if (status === 'idle') return null;
++    if (status === 'idle') return <DesktopSyncPanel />;
+     if (status === 'empty' || status === 'locked' || (status === 'ready' && !all.length))
+         return (
+-            <EmptyState
+-                icon={<FolderOpen />}
+-                title={
+-                    status === 'ready'
+-                        ? t('library.local.noAudioFiles', { folder })
+-                        : t('library.local.playFromDevice')
+-                }
+-                description={t('library.local.selectDescription')}
+-                action={
+-                    status === 'locked' ? (
+-                        <Button variant="primary" onClick={() => report(loadSavedFolder())}>
+-                            {t('library.local.loadFolder', { folder })}
+-                        </Button>
+-                    ) : (
+-                        <Button variant="primary" onClick={choose}>
+-                            {status === 'ready' ? t('library.local.changeFolder') : t('library.local.selectFolder')}
+-                        </Button>
+-                    )
+-                }
+-            />
++            <>
++                <DesktopSyncPanel />
++                <EmptyState
++                    icon={<FolderOpen />}
++                    title={
++                        status === 'ready'
++                            ? t('library.local.noAudioFiles', { folder })
++                            : t('library.local.playFromDevice')
++                    }
++                    description={t('library.local.selectDescription')}
++                    action={
++                        status === 'locked' ? (
++                            <Button variant="primary" onClick={() => report(loadSavedFolder())}>
++                                {t('library.local.loadFolder', { folder })}
++                            </Button>
++                        ) : (
++                            <Button variant="primary" onClick={choose}>
++                                {status === 'ready' ? t('library.local.changeFolder') : t('library.local.selectFolder')}
++                            </Button>
++                        )
++                    }
++                />
++            </>
+         );
+ 
+     return (
+         <>
++            <DesktopSyncPanel />
+             <div className={styles.listActions}>
+                 <CollectionActions playback={playback} playLabel={t('common.actions.play')}>
+                     <Button onClick={choose} disabled={status === 'scanning'}>
+diff --git a/src/i18n/locales/en/library.json b/src/i18n/locales/en/library.json
+index 3d078b1..a5d7491 100644
+--- a/src/i18n/locales/en/library.json
++++ b/src/i18n/locales/en/library.json
+@@ -62,7 +62,23 @@
+         },
+         "view": "Local files view",
+         "albumsView": "Albums",
+-        "songsView": "Songs"
++        "songsView": "Songs",
++        "sync": {
++            "title": "Sync with Monochrome for iPhone",
++            "description": "Share your local music folder on this Wi-Fi network so albums and songs appear in the iPhone app.",
++            "chooseFolder": "Choose Music Folder",
++            "chooseDifferent": "Change Folder",
++            "scanning": "Scanning {{folder}}…",
++            "ready_one": "{{folder}} · {{count}} album · {{tracks}} files",
++            "ready_other": "{{folder}} · {{count}} albums · {{tracks}} files",
++            "address": "Address",
++            "pairingCode": "Pairing code",
++            "copy": "Copy",
++            "copied": "Copied to clipboard",
++            "rescan": "Rescan",
++            "stop": "Stop sharing",
++            "instructions": "On your iPhone, open Monochrome → Library → Local Files and enter this address and pairing code."
++        }
+     },
+     "liked": {
+         "empty": {
+-- 
+2.42.0.windows.2
+

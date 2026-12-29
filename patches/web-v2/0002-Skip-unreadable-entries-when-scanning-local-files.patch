@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 14:21:14 +1100
+Subject: [PATCH 2/5] Skip unreadable entries when scanning local files
+
+---
+ src/engine/local/library.ts   |  8 +++++-
+ src/engine/local/scan.test.ts | 50 +++++++++++++++++++++++++++++++++++
+ src/engine/local/scan.ts      | 42 ++++++++++++++++++++++++++---
+ 3 files changed, 96 insertions(+), 4 deletions(-)
+ create mode 100644 src/engine/local/scan.test.ts
+
+diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
+index 61bf506..9c26b67 100644
+--- a/src/engine/local/library.ts
++++ b/src/engine/local/library.ts
+@@ -40,7 +40,13 @@ const scan = async (directory: FileSystemDirectoryHandle) => {
+     update({ status: 'scanning', folder: directory.name, tracks: [] });
+     try {
+         for await (const { file, path } of walkAudioFiles(directory)) {
+-            const track = await fileToTrack(file, path);
++            let track: Track;
++            try {
++                track = await fileToTrack(file, path);
++            } catch (error) {
++                console.warn(`[local] Skipping unreadable file "${path}"`, error);
++                continue;
++            }
+             if (run !== generation) return [...tracks, track].forEach(releaseTrack);
+             tracks.push(track);
+             if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
+diff --git a/src/engine/local/scan.test.ts b/src/engine/local/scan.test.ts
+new file mode 100644
+index 0000000..00e3656
+--- /dev/null
++++ b/src/engine/local/scan.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, test, vi } from 'vitest';
++import { walkAudioFiles } from './scan';
++
++const audioFile = (name: string) => new File(['x'], name, { type: 'audio/mpeg' });
++
++const fakeFile = (name: string, getFile: () => Promise<File> = async () => audioFile(name)) =>
++    ({
++        kind: 'file',
++        name,
++        getFile,
++    }) as unknown as FileSystemFileHandle;
++
++const fakeDirectory = (name: string, values: () => unknown) =>
++    ({
++        kind: 'directory',
++        name,
++        values,
++    }) as unknown as FileSystemDirectoryHandle;
++
++describe('walkAudioFiles', () => {
++    test('skips unreadable files and directories and keeps scanning', async () => {
++        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
++        const good = fakeFile('good.mp3');
++        const longPath = fakeFile('too-long.mp3', async () => {
++            throw new DOMException('Not found', 'NotFoundError');
++        });
++        const child = fakeDirectory('ok', async function* () {
++            yield fakeFile('nested.flac');
++        });
++        const broken = fakeDirectory('broken', () => ({
++            next: async () => {
++                throw new DOMException('Not found', 'NotFoundError');
++            },
++        }));
++        const root = fakeDirectory('Music', async function* () {
++            yield fakeFile('notes.txt');
++            yield broken;
++            yield child;
++            yield longPath;
++            yield good;
++        });
++
++        const found: string[] = [];
++        for await (const { path } of walkAudioFiles(root)) found.push(path);
++
++        expect(found).toEqual(['ok/nested.flac', 'good.mp3']);
++        expect(warn).toHaveBeenCalledTimes(2);
++        warn.mockRestore();
++    });
++});
+diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
+index 697bd80..5fbcd79 100644
+--- a/src/engine/local/scan.ts
++++ b/src/engine/local/scan.ts
+@@ -69,14 +69,50 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
+     };
+ };
+ 
++const warnUnreadable = (path: string, error: unknown): void => {
++    console.warn(`[local] Skipping unreadable entry "${path}"`, error);
++};
++
++// Some filesystem entries cannot be opened by the File System Access API on
++// Windows (for example paths longer than MAX_PATH, or entries removed while
++// scanning). Skip those entries/subtrees instead of aborting the whole scan.
+ export async function* walkAudioFiles(
+     directory: FileSystemDirectoryHandle,
+     prefix = ''
+ ): AsyncGenerator<{ file: File; path: string }> {
+-    for await (const entry of directory.values()) {
++    let iterator: AsyncIterator<FileSystemHandle>;
++    try {
++        iterator = directory.values();
++    } catch (error) {
++        warnUnreadable(prefix || directory.name, error);
++        return;
++    }
++
++    while (true) {
++        let result: IteratorResult<FileSystemHandle>;
++        try {
++            result = await iterator.next();
++        } catch (error) {
++            warnUnreadable(prefix || directory.name, error);
++            return;
++        }
++        if (result.done) break;
++
++        const entry = result.value;
+         const path = `${prefix}${entry.name}`;
+-        if (entry.kind === 'directory') yield* walkAudioFiles(entry, `${path}/`);
+-        else if (AUDIO.test(entry.name)) yield { file: await entry.getFile(), path };
++        try {
++            if (entry.kind === 'directory') {
++                yield* walkAudioFiles(entry as FileSystemDirectoryHandle, `${path}/`);
++            } else if (entry.kind === 'file' && AUDIO.test(entry.name)) {
++                try {
++                    yield { file: await (entry as FileSystemFileHandle).getFile(), path };
++                } catch (error) {
++                    warnUnreadable(path, error);
++                }
++            }
++        } catch (error) {
++            warnUnreadable(path, error);
++        }
+     }
+ }
+ 
+-- 
+2.42.0.windows.2
+

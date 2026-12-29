@@ -1,0 +1,1773 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 15:21:17 +1100
+Subject: [PATCH 02/11] Share local music folder with Monochrome for iPhone
+
+---
+ LOCAL_SYNC.md               |  46 ++
+ src-tauri/Cargo.lock        | 405 ++++++++++++++-
+ src-tauri/Cargo.toml        |   5 +
+ src-tauri/src/lib.rs        |   7 +
+ src-tauri/src/local_sync.rs | 999 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 1455 insertions(+), 7 deletions(-)
+ create mode 100644 LOCAL_SYNC.md
+ create mode 100644 src-tauri/src/local_sync.rs
+
+diff --git a/LOCAL_SYNC.md b/LOCAL_SYNC.md
+new file mode 100644
+index 0000000..558108a
+--- /dev/null
++++ b/LOCAL_SYNC.md
+@@ -0,0 +1,46 @@
++# Local Files Sync (Desktop → iPhone)
++
++The desktop app shares a music folder over the local network so the Monochrome iOS app can show albums and songs and stream them.
++
++## Desktop side
++
++- `src-tauri/src/local_sync.rs` adds a small HTTP server on port `48321` (falls back to the next free port up to `48360`) and a native folder picker (`rfd`). It scans the chosen folder with `lofty` for tags, durations and embedded cover art, groups tracks into albums (`desktop-*` / `desktop-album-*` ids), and persists `{folder, token}` to `local_sync.json` in the app config directory.
++- Endpoints (all require the pairing token via `?token=` or `X-Monochrome-Token`):
++  - `GET /api/library` → JSON with `name`, `tracks`, `albums`
++  - `GET /api/stream/<trackId>` → audio bytes with `Range` support
++  - `GET /api/cover/<trackId>` → embedded cover image (on demand, cached in memory)
++  - `GET /api/ping`
++- The scan runs on app start when a folder is saved, and the server keeps running while desktop is open (including minimized to tray). Rescan from the UI after changing files.
++- The v2 frontend panel is in `web/src/features/library/DesktopSyncPanel.tsx` and calls `local_sync_status`, `local_sync_choose_folder`, `local_sync_set_folder`, `local_sync_rescan`, `local_sync_clear`.
++
++## iPhone side
++
++Source: `C:\Users\woori\OneDrive\Documents\monochromeMOBILE` (`deccomo1/mobile` fork, branch `desktop-local-sync`).
++
++- `ios/Monochrome/Data/DesktopLibraryStore.swift` stores the desktop address + pairing code, fetches/caches `/api/library`, maps tracks/albums to the app's `Track`/`Album` models, and registers stream URLs in `DesktopStreams`.
++- `ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift` adds a **Local Files** tab in Library: connect form, albums grid, album sheet, songs list, play/shuffle. Playback routes through `CoreData.resolveStream` / `PlayerEngine.resolve` (with `DownloadStore.canPlay` allowing LAN streams even in offline mode).
++- `ios/project.yml` allows local-network HTTP (`NSAppTransportSecurity.NSAllowsArbitraryLoads` + `NSAllowsLocalNetworking`) and updates the local-network usage text.
++- `.github/workflows/build-ios-ipa.yml` builds an unsigned IPA on GitHub Actions (`workflow_dispatch` or pushes to `desktop-local-sync`).
++
++## Usage
++
++1. Keep Monochrome Desktop open and on the same Wi-Fi as the iPhone.
++2. Desktop → **Library → Local Files → Sync with Monochrome for iPhone → Choose Music Folder**. Allow the Windows Firewall prompt the first time.
++3. Copy the **Address** (`http://<lan-ip>:48321`) and **Pairing code**.
++4. iPhone → **Library → Local Files** → enter both → **Connect**. Albums/songs load; tap an album or Play/Shuffle to stream.
++
++## Rebuilding
++
++Desktop (Windows, Rust + Tauri):
++
++```powershell
++cd C:\Users\woori\OneDrive\Documents\monochromeDESKTOP
++$env:LIBCLANG_PATH = 'C:\Users\woori\AppData\Roaming\Python\Python310\site-packages\clang\native'
++npx tauri build --no-bundle
++# copy src-tauri\target\release\monochromedesktop.exe over
++# C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe
++```
++
++`web/` is the v2 frontend checkout (`deccomo1/monochrome` branch `v2`); `src-tauri/tauri.conf.json` runs `npm run build:tauri` there instead of bun.
++
++iOS IPA: push to `deccomo1/mobile` branch `desktop-local-sync`, wait for the **Build unsigned iOS IPA** workflow, download the `ios-ipa` artifact, unzip to get `Monochrome-DesktopLocalSync-unsigned.ipa`, then sideload it (SideStore/Sideloadly/AltStore) over the installed Monochrome app.
+diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
+index 62972e2..37f4a4b 100644
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
+@@ -84,6 +84,34 @@ version = "0.7.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+ 
++[[package]]
++name = "ascii"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
++
++[[package]]
++name = "ashpd"
++version = "0.11.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2f3f79755c74fd155000314eb349864caa787c6592eace6c6882dad873d9c39"
++dependencies = [
++ "async-fs 2.3.0",
++ "async-net",
++ "enumflags2",
++ "futures-channel",
++ "futures-util",
++ "rand 0.9.5",
++ "raw-window-handle",
++ "serde",
++ "serde_repr",
++ "url",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-protocols",
++ "zbus 5.19.0",
++]
++
+ [[package]]
+ name = "async-broadcast"
+ version = "0.5.1"
+@@ -156,6 +184,17 @@ dependencies = [
+  "futures-lite 1.13.0",
+ ]
+ 
++[[package]]
++name = "async-fs"
++version = "2.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f319ad0f5af5f8636ef319f7402fabb05ebb7aedcefe74dc62364280c24a7a6"
++dependencies = [
++ "async-lock 3.4.2",
++ "blocking",
++ "futures-lite 2.6.1",
++]
++
+ [[package]]
+ name = "async-io"
+ version = "1.13.0"
+@@ -214,6 +253,17 @@ dependencies = [
+  "pin-project-lite",
+ ]
+ 
++[[package]]
++name = "async-net"
++version = "2.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b948000fad4873c1c9339d60f2623323a0cfd3816e5181033c6a5cb68b2accf7"
++dependencies = [
++ "async-io 2.6.0",
++ "blocking",
++ "futures-lite 2.6.1",
++]
++
+ [[package]]
+ name = "async-process"
+ version = "1.8.1"
+@@ -636,6 +686,12 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "chunked_transfer"
++version = "1.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
++
+ [[package]]
+ name = "clang-sys"
+ version = "1.9.1"
+@@ -938,14 +994,38 @@ version = "0.0.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "52560adf09603e58c9a7ee1fe1dcb95a16927b17c127f0ac02d6e768a0e25bc1"
+ 
++[[package]]
++name = "darling"
++version = "0.20.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
++dependencies = [
++ "darling_core 0.20.11",
++ "darling_macro 0.20.11",
++]
++
+ [[package]]
+ name = "darling"
+ version = "0.23.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "25ae13da2f202d56bd7f91c25fba009e7717a1e4a1cc98a76d844b65ae912e9d"
+ dependencies = [
+- "darling_core",
+- "darling_macro",
++ "darling_core 0.23.0",
++ "darling_macro 0.23.0",
++]
++
++[[package]]
++name = "darling_core"
++version = "0.20.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
++dependencies = [
++ "fnv",
++ "ident_case",
++ "proc-macro2",
++ "quote",
++ "strsim",
++ "syn 2.0.119",
+ ]
+ 
+ [[package]]
+@@ -961,13 +1041,24 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "darling_macro"
++version = "0.20.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
++dependencies = [
++ "darling_core 0.20.11",
++ "quote",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "darling_macro"
+ version = "0.23.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ac3984ec7bd6cfa798e62b4a642426a5be0e68f9401cfc2a01e3fa9ea2fcdb8d"
+ dependencies = [
+- "darling_core",
++ "darling_core 0.23.0",
+  "quote",
+  "syn 2.0.119",
+ ]
+@@ -1091,6 +1182,12 @@ dependencies = [
+  "dasp_sample",
+ ]
+ 
++[[package]]
++name = "data-encoding"
++version = "2.11.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
++
+ [[package]]
+ name = "dbus"
+ version = "0.9.12"
+@@ -1164,6 +1261,37 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "derive_builder"
++version = "0.20.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
++dependencies = [
++ "derive_builder_macro",
++]
++
++[[package]]
++name = "derive_builder_core"
++version = "0.20.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
++dependencies = [
++ "darling 0.20.11",
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "derive_builder_macro"
++version = "0.20.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
++dependencies = [
++ "derive_builder_core",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "derive_more"
+ version = "2.1.1"
+@@ -1245,6 +1373,15 @@ dependencies = [
+  "syn 3.0.3",
+ ]
+ 
++[[package]]
++name = "dlib"
++version = "0.5.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
++dependencies = [
++ "libloading 0.8.9",
++]
++
+ [[package]]
+ name = "dlopen2"
+ version = "0.8.2"
+@@ -1283,6 +1420,12 @@ dependencies = [
+  "tendril",
+ ]
+ 
++[[package]]
++name = "downcast-rs"
++version = "1.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
++
+ [[package]]
+ name = "dpi"
+ version = "0.1.2"
+@@ -1842,6 +1985,17 @@ dependencies = [
+  "wasm-bindgen",
+ ]
+ 
++[[package]]
++name = "getset"
++version = "0.1.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f44bc5025378c345a2ac9b9522255226fa256ddf005b2670cac0e4304ea4dda7"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "gio"
+ version = "0.18.4"
+@@ -2087,6 +2241,12 @@ version = "1.10.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+ 
++[[package]]
++name = "httpdate"
++version = "1.0.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
++
+ [[package]]
+ name = "hyper"
+ version = "1.11.0"
+@@ -2673,6 +2833,17 @@ version = "0.8.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
+ 
++[[package]]
++name = "local-ip-address"
++version = "0.6.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6ad15f50a17d7e86af5786f050dac3c624d55d4a0ce932af5252d5c74fc87248"
++dependencies = [
++ "libc",
++ "neli",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "lock_api"
+ version = "0.4.14"
+@@ -2682,6 +2853,32 @@ dependencies = [
+  "scopeguard",
+ ]
+ 
++[[package]]
++name = "lofty"
++version = "0.22.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ca260c51a9c71f823fbfd2e6fbc8eb2ee09834b98c00763d877ca8bfa85cde3e"
++dependencies = [
++ "byteorder",
++ "data-encoding",
++ "flate2",
++ "lofty_attr",
++ "log",
++ "ogg_pager",
++ "paste",
++]
++
++[[package]]
++name = "lofty_attr"
++version = "0.11.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ed9983e64b2358522f745c1251924e3ab7252d55637e80f6a0a3de642d6a9efc"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "log"
+ version = "0.4.33"
+@@ -2791,9 +2988,13 @@ dependencies = [
+  "chrono",
+  "cpal",
+  "crossbeam-channel",
++ "local-ip-address",
++ "lofty",
+  "opus-decoder",
+  "parking_lot",
++ "rand 0.8.8",
+  "reqwest 0.12.28",
++ "rfd",
+  "rubato",
+  "serde",
+  "serde_json",
+@@ -2805,6 +3006,7 @@ dependencies = [
+  "tauri-plugin-opener",
+  "tauri-plugin-process",
+  "tauri-plugin-updater",
++ "tiny_http",
+  "wasapi",
+  "windows 0.62.2",
+ ]
+@@ -2866,6 +3068,36 @@ dependencies = [
+  "jni-sys 0.3.1",
+ ]
+ 
++[[package]]
++name = "neli"
++version = "0.7.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6b152f4f18819e638ea350a740b16de75099302b5ec3a58f4f8766ef2fcf695d"
++dependencies = [
++ "bitflags 2.13.1",
++ "byteorder",
++ "derive_builder",
++ "getset",
++ "libc",
++ "linux-raw-sys 0.12.1",
++ "log",
++ "neli-proc-macros",
++ "parking_lot",
++]
++
++[[package]]
++name = "neli-proc-macros"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "05d8d08c6e98f20a62417478ebf7be8e1425ec9acecc6f63e22da633f6b71609"
++dependencies = [
++ "either",
++ "proc-macro2",
++ "quote",
++ "serde",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "new_debug_unreachable"
+ version = "1.0.6"
+@@ -3228,6 +3460,15 @@ dependencies = [
+  "objc2-foundation",
+ ]
+ 
++[[package]]
++name = "ogg_pager"
++version = "0.7.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9d36b1d6964c3ac92b7aea701057e02b6b91143d70d83b20abf75a231a3c0216"
++dependencies = [
++ "byteorder",
++]
++
+ [[package]]
+ name = "once_cell"
+ version = "1.21.4"
+@@ -3344,6 +3585,12 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "paste"
++version = "1.0.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
++
+ [[package]]
+ name = "percent-encoding"
+ version = "2.3.2"
+@@ -3501,6 +3748,12 @@ version = "0.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "22686f4785f02a4fcc856d3b3bb19bf6c8160d103f7a99cc258bddd0251dc7f2"
+ 
++[[package]]
++name = "pollster"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
++
+ [[package]]
+ name = "portable-atomic"
+ version = "1.15.0"
+@@ -3720,10 +3973,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
+ dependencies = [
+  "libc",
+- "rand_chacha",
++ "rand_chacha 0.3.1",
+  "rand_core 0.6.4",
+ ]
+ 
++[[package]]
++name = "rand"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
++dependencies = [
++ "rand_chacha 0.9.0",
++ "rand_core 0.9.5",
++]
++
+ [[package]]
+ name = "rand"
+ version = "0.10.4"
+@@ -3745,6 +4008,16 @@ dependencies = [
+  "rand_core 0.6.4",
+ ]
+ 
++[[package]]
++name = "rand_chacha"
++version = "0.9.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
++dependencies = [
++ "ppv-lite86",
++ "rand_core 0.9.5",
++]
++
+ [[package]]
+ name = "rand_core"
+ version = "0.6.4"
+@@ -3754,6 +4027,15 @@ dependencies = [
+  "getrandom 0.2.17",
+ ]
+ 
++[[package]]
++name = "rand_core"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
++dependencies = [
++ "getrandom 0.3.4",
++]
++
+ [[package]]
+ name = "rand_core"
+ version = "0.10.1"
+@@ -3932,6 +4214,30 @@ dependencies = [
+  "web-sys",
+ ]
+ 
++[[package]]
++name = "rfd"
++version = "0.15.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ef2bee61e6cffa4635c72d7d81a84294e28f0930db0ddcb0f66d10244674ebed"
++dependencies = [
++ "ashpd",
++ "block2",
++ "dispatch2",
++ "js-sys",
++ "log",
++ "objc2",
++ "objc2-app-kit",
++ "objc2-core-foundation",
++ "objc2-foundation",
++ "pollster 0.4.0",
++ "raw-window-handle",
++ "urlencoding",
++ "wasm-bindgen",
++ "wasm-bindgen-futures",
++ "web-sys",
++ "windows-sys 0.59.0",
++]
++
+ [[package]]
+ name = "ring"
+ version = "0.17.14"
+@@ -4188,6 +4494,12 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "scoped-tls"
++version = "1.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
++
+ [[package]]
+ name = "scopeguard"
+ version = "1.2.0"
+@@ -4380,7 +4692,7 @@ version = "3.22.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8705578779c2b6bd90d84d66eb2e206b708b1a4d7b9f17641b293545bf1c7e46"
+ dependencies = [
+- "darling",
++ "darling 0.23.0",
+  "proc-macro2",
+  "quote",
+  "syn 2.0.119",
+@@ -4592,7 +4904,7 @@ dependencies = [
+  "core-graphics 0.22.3",
+  "dispatch",
+  "objc",
+- "pollster",
++ "pollster 0.3.0",
+  "thiserror 1.0.69",
+  "windows 0.44.0",
+  "zbus 3.15.2",
+@@ -5380,6 +5692,18 @@ dependencies = [
+  "time-core",
+ ]
+ 
++[[package]]
++name = "tiny_http"
++version = "0.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
++dependencies = [
++ "ascii",
++ "chunked_transfer",
++ "httpdate",
++ "log",
++]
++
+ [[package]]
+ name = "tinystr"
+ version = "0.8.3"
+@@ -5776,6 +6100,12 @@ dependencies = [
+  "serde_derive",
+ ]
+ 
++[[package]]
++name = "urlencoding"
++version = "2.1.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
++
+ [[package]]
+ name = "urlpattern"
+ version = "0.3.0"
+@@ -5959,6 +6289,66 @@ dependencies = [
+  "web-sys",
+ ]
+ 
++[[package]]
++name = "wayland-backend"
++version = "0.3.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
++dependencies = [
++ "cc",
++ "downcast-rs",
++ "rustix 1.1.4",
++ "scoped-tls",
++ "smallvec",
++ "wayland-sys",
++]
++
++[[package]]
++name = "wayland-client"
++version = "0.31.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
++dependencies = [
++ "bitflags 2.13.1",
++ "rustix 1.1.4",
++ "wayland-backend",
++ "wayland-scanner",
++]
++
++[[package]]
++name = "wayland-protocols"
++version = "0.32.13"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6"
++dependencies = [
++ "bitflags 2.13.1",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-scanner",
++]
++
++[[package]]
++name = "wayland-scanner"
++version = "0.31.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
++dependencies = [
++ "proc-macro2",
++ "quick-xml",
++ "quote",
++]
++
++[[package]]
++name = "wayland-sys"
++version = "0.31.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be"
++dependencies = [
++ "dlib",
++ "log",
++ "pkg-config",
++]
++
+ [[package]]
+ name = "web-sys"
+ version = "0.3.104"
+@@ -6811,7 +7201,7 @@ checksum = "675d170b632a6ad49804c8cf2105d7c31eddd3312555cffd4b740e08e97c25e6"
+ dependencies = [
+  "async-broadcast 0.5.1",
+  "async-executor",
+- "async-fs",
++ "async-fs 1.6.0",
+  "async-io 1.13.0",
+  "async-lock 2.8.0",
+  "async-process 1.8.1",
+@@ -7060,6 +7450,7 @@ dependencies = [
+  "endi",
+  "enumflags2",
+  "serde",
++ "url",
+  "winnow 1.0.4",
+  "zcheapstr",
+  "zvariant_derive 5.14.0",
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index ced7ff0..ed77f7c 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -34,6 +34,11 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking",
+ parking_lot = "0.12"
+ crossbeam-channel = "0.5"
+ base64 = "0.22"
++lofty = "0.22"
++rfd = "0.15"
++tiny_http = "0.12"
++rand = "0.8"
++local-ip-address = "0.6"
+ 
+ [target.'cfg(windows)'.dependencies]
+ souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index fe96d3b..c9229c3 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -1,5 +1,6 @@
+ mod audio;
+ mod discord;
++mod local_sync;
+ mod log;
+ mod media;
+ mod offline;
+@@ -134,6 +135,11 @@ pub fn run() {
+             offline::offline_index_read,
+             offline::offline_index_write,
+             offline::offline_clear,
++            local_sync::local_sync_status,
++            local_sync::local_sync_choose_folder,
++            local_sync::local_sync_set_folder,
++            local_sync::local_sync_rescan,
++            local_sync::local_sync_clear,
+             updates::update_set_auto,
+             updates::update_set_busy,
+             updates::update_check,
+@@ -141,6 +147,7 @@ pub fn run() {
+         ])
+         .setup(|app| {
+             log::setup(app.handle());
++            local_sync::setup(app.handle());
+             let updater_handle = app.handle().clone();
+ 
+             #[cfg(not(debug_assertions))]
+diff --git a/src-tauri/src/local_sync.rs b/src-tauri/src/local_sync.rs
+new file mode 100644
+index 0000000..adbc45f
+--- /dev/null
++++ b/src-tauri/src/local_sync.rs
+@@ -0,0 +1,999 @@
++// Shares a folder of local music with the Monochrome iOS app over the local network.
++use lofty::config::{ParseOptions, ParsingMode};
++use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
++use lofty::probe::Probe;
++use lofty::tag::{Accessor, ItemKey};
++use parking_lot::Mutex;
++use rand::RngCore;
++use serde::{Deserialize, Serialize};
++use std::collections::HashMap;
++use std::fs::{self, File};
++use std::io::{Read, Seek, SeekFrom};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::Arc;
++use std::time::{SystemTime, UNIX_EPOCH};
++use tauri::{AppHandle, Manager, State};
++use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
++
++const DEFAULT_PORT: u16 = 48321;
++const PORT_ATTEMPTS: u16 = 40;
++const AUDIO_EXTS: [&str; 5] = ["flac", "mp3", "m4a", "wav", "ogg"];
++const UNKNOWN_ALBUM: &str = "Unknown Album";
++const UNKNOWN_ARTIST: &str = "Unknown Artist";
++const MAX_COVER_CACHE: usize = 256;
++const CONFIG_FILE: &str = "local_sync.json";
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LocalSyncView {
++    pub folder: Option<String>,
++    pub url: Option<String>,
++    pub token: String,
++    pub scanning: bool,
++    pub track_count: usize,
++    pub album_count: usize,
++    pub error: Option<String>,
++}
++
++#[derive(Default, Serialize, Deserialize)]
++struct SyncConfig {
++    #[serde(default)]
++    folder: Option<String>,
++    #[serde(default)]
++    token: Option<String>,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SyncTrack {
++    id: String,
++    title: String,
++    artists: Vec<String>,
++    album: String,
++    album_artist: String,
++    album_id: String,
++    track_number: u32,
++    disc_number: u32,
++    duration_ms: i64,
++    format: String,
++    lossless: bool,
++    release_date: Option<String>,
++    isrc: Option<String>,
++    stream_url: String,
++    cover_url: Option<String>,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SyncAlbum {
++    id: String,
++    title: String,
++    artist: String,
++    release_date: Option<String>,
++    track_ids: Vec<String>,
++    cover_url: Option<String>,
++}
++
++struct Library {
++    name: String,
++    generated_at: i64,
++    tracks: Vec<SyncTrack>,
++    albums: Vec<SyncAlbum>,
++    track_paths: HashMap<String, PathBuf>,
++    cover_for_track: HashMap<String, String>,
++}
++
++struct Status {
++    folder: Option<PathBuf>,
++    token: String,
++    port: Option<u16>,
++    scanning: bool,
++    error: Option<String>,
++    library: Option<Arc<Library>>,
++}
++
++struct Inner {
++    config_path: Option<PathBuf>,
++    status: Mutex<Status>,
++    covers: Mutex<HashMap<String, Arc<(String, Vec<u8>)>>>,
++    generation: AtomicU64,
++}
++
++pub struct LocalSync {
++    inner: Arc<Inner>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct LibraryResponse<'a> {
++    version: u32,
++    name: &'a str,
++    generated_at: i64,
++    tracks: &'a [SyncTrack],
++    albums: &'a [SyncAlbum],
++}
++
++fn now_ms() -> i64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|d| d.as_millis() as i64)
++        .unwrap_or(0)
++}
++
++fn generate_token() -> String {
++    let mut bytes = [0u8; 6];
++    rand::thread_rng().fill_bytes(&mut bytes);
++    bytes.iter().map(|b| format!("{b:02X}")).collect()
++}
++
++fn local_ip() -> Option<String> {
++    local_ip_address::local_ip().ok().map(|ip| ip.to_string())
++}
++
++fn hostname() -> String {
++    std::env::var("COMPUTERNAME")
++        .or_else(|_| std::env::var("HOSTNAME"))
++        .unwrap_or_else(|_| "Desktop".into())
++}
++
++fn fnv1a_hex(data: &[u8]) -> String {
++    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
++    for byte in data {
++        hash ^= *byte as u64;
++        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
++    }
++    format!("{hash:016x}")
++}
++
++fn normalize_key(value: &str) -> String {
++    value
++        .split_whitespace()
++        .collect::<Vec<_>>()
++        .join(" ")
++        .to_lowercase()
++}
++
++fn audio_format(path: &Path) -> Option<String> {
++    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
++    AUDIO_EXTS.contains(&ext.as_str()).then_some(ext)
++}
++
++fn content_type(format: &str) -> &'static str {
++    match format {
++        "flac" => "audio/flac",
++        "mp3" => "audio/mpeg",
++        "m4a" => "audio/mp4",
++        "wav" => "audio/wav",
++        "ogg" => "audio/ogg",
++        _ => "application/octet-stream",
++    }
++}
++
++fn load_config(path: Option<&Path>) -> SyncConfig {
++    path.and_then(|p| fs::read(p).ok())
++        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
++        .unwrap_or_default()
++}
++
++fn save_config(inner: &Inner) {
++    let Some(path) = inner.config_path.as_ref() else { return };
++    let (folder, token) = {
++        let status = inner.status.lock();
++        (
++            status.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
++            status.token.clone(),
++        )
++    };
++    let config = SyncConfig {
++        folder,
++        token: Some(token),
++    };
++    if let Some(parent) = path.parent() {
++        let _ = fs::create_dir_all(parent);
++    }
++    if let Ok(data) = serde_json::to_vec_pretty(&config) {
++        let _ = fs::write(path, data);
++    }
++}
++
++fn view(inner: &Inner) -> LocalSyncView {
++    let (folder, token, port, scanning, error, track_count, album_count) = {
++        let status = inner.status.lock();
++        (
++            status.folder.clone(),
++            status.token.clone(),
++            status.port,
++            status.scanning,
++            status.error.clone(),
++            status.library.as_ref().map_or(0, |lib| lib.tracks.len()),
++            status.library.as_ref().map_or(0, |lib| lib.albums.len()),
++        )
++    };
++    let url = port.and_then(|p| local_ip().map(|ip| format!("http://{ip}:{p}")));
++    LocalSyncView {
++        folder: folder.map(|p| p.to_string_lossy().into_owned()),
++        url,
++        token,
++        scanning,
++        track_count,
++        album_count,
++        error,
++    }
++}
++
++struct ParsedTrack {
++    id: String,
++    path: PathBuf,
++    title: String,
++    artists: Vec<String>,
++    album_title: String,
++    album_artist: String,
++    album_id: String,
++    track_number: u32,
++    disc_number: u32,
++    duration_ms: i64,
++    format: String,
++    lossless: bool,
++    release_date: Option<String>,
++    isrc: Option<String>,
++    has_cover: bool,
++}
++
++fn resolve_album_info(
++    album_tag: Option<&str>,
++    album_artist_tag: Option<&str>,
++    track_artist: &str,
++    folder_name: &str,
++) -> (String, String, String) {
++    let title = match album_tag
++        .map(str::trim)
++        .filter(|s| !s.is_empty() && *s != UNKNOWN_ALBUM)
++    {
++        Some(title) => title.to_string(),
++        None => {
++            let folder = folder_name.trim();
++            if folder.is_empty() {
++                UNKNOWN_ALBUM.to_string()
++            } else {
++                folder.to_string()
++            }
++        }
++    };
++    let artist = match album_artist_tag.map(str::trim).filter(|s| !s.is_empty() && *s != UNKNOWN_ARTIST) {
++        Some(artist) => artist.to_string(),
++        None => track_artist.to_string(),
++    };
++    let key = format!(
++        "{}\u{0}{}",
++        normalize_key(&artist),
++        normalize_key(&title)
++    );
++    let id = format!("desktop-album-{}", fnv1a_hex(key.as_bytes()));
++    (title, artist, id)
++}
++
++fn read_tagged(path: &Path) -> Result<TaggedFile, String> {
++    let mut relaxed = ParseOptions::new();
++    let _ = relaxed.parsing_mode(ParsingMode::Relaxed);
++    if let Ok(file) = Probe::open(path).and_then(|probe| probe.options(relaxed).read()) {
++        return Ok(file);
++    }
++    let mut properties_only = ParseOptions::new();
++    let _ = properties_only.read_tags(false);
++    let _ = properties_only.parsing_mode(ParsingMode::Relaxed);
++    Probe::open(path)
++        .and_then(|probe| probe.options(properties_only).read())
++        .map_err(|error| error.to_string())
++}
++
++fn read_track(path: &Path, rel: &str) -> Result<ParsedTrack, String> {
++    let format = audio_format(path).ok_or_else(|| "unsupported audio file".to_string())?;
++    let tagged = read_tagged(path)?;
++    let duration_ms = tagged.properties().duration().as_millis() as i64;
++    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
++
++    let file_stem = path
++        .file_stem()
++        .and_then(|s| s.to_str())
++        .unwrap_or("Unknown Title")
++        .to_string();
++
++    let title = tag
++        .and_then(|t| t.title())
++        .map(|s| s.trim().to_string())
++        .filter(|s| !s.is_empty())
++        .unwrap_or(file_stem);
++
++    let mut artists: Vec<String> = tag
++        .map(|t| {
++            t.get_strings(&ItemKey::TrackArtist)
++                .map(|s| s.trim().to_string())
++                .filter(|s| !s.is_empty())
++                .collect()
++        })
++        .unwrap_or_default();
++    if artists.is_empty() {
++        artists.push(UNKNOWN_ARTIST.to_string());
++    }
++    let track_artist = artists[0].clone();
++
++    let album_tag = tag.and_then(|t| t.album()).map(|s| s.trim().to_string());
++    let album_artist_tag = tag
++        .and_then(|t| t.get_string(&ItemKey::AlbumArtist))
++        .map(|s| s.trim().to_string());
++    let folder_name = rel
++        .rsplit_once('/')
++        .map(|(folder, _)| folder.rsplit('/').next().unwrap_or(""))
++        .unwrap_or("");
++    let (album_title, album_artist, album_id) = resolve_album_info(
++        album_tag.as_deref(),
++        album_artist_tag.as_deref(),
++        &track_artist,
++        folder_name,
++    );
++
++    let release_date = tag
++        .and_then(|t| {
++            t.get_string(&ItemKey::ReleaseDate)
++                .or_else(|| t.get_string(&ItemKey::RecordingDate))
++                .map(|s| s.trim().to_string())
++        })
++        .filter(|s| !s.is_empty())
++        .or_else(|| tag.and_then(|t| t.year()).map(|y| y.to_string()));
++
++    let isrc = tag
++        .and_then(|t| t.get_string(&ItemKey::Isrc))
++        .map(|s| s.trim().to_string())
++        .filter(|s| !s.is_empty());
++
++    let has_cover = tag.map(|t| !t.pictures().is_empty()).unwrap_or(false);
++
++    Ok(ParsedTrack {
++        id: format!("desktop-{}", fnv1a_hex(rel.as_bytes())),
++        path: path.to_path_buf(),
++        title,
++        artists,
++        album_title,
++        album_artist,
++        album_id,
++        track_number: tag.and_then(|t| t.track()).unwrap_or(0),
++        disc_number: tag.and_then(|t| t.disk()).unwrap_or(0),
++        duration_ms,
++        lossless: matches!(format.as_str(), "flac" | "wav"),
++        format,
++        release_date,
++        isrc,
++        has_cover,
++    })
++}
++
++fn collect_audio_files(root: &Path) -> Vec<(PathBuf, String)> {
++    let mut out = Vec::new();
++    let mut stack = vec![root.to_path_buf()];
++    while let Some(dir) = stack.pop() {
++        let entries = match fs::read_dir(&dir) {
++            Ok(entries) => entries,
++            Err(error) => {
++                crate::log!("local-sync: skipping {}: {error}", dir.display());
++                continue;
++            }
++        };
++        for entry in entries.flatten() {
++            let path = entry.path();
++            let file_type = match entry.file_type() {
++                Ok(file_type) => file_type,
++                Err(_) => continue,
++            };
++            if file_type.is_dir() {
++                stack.push(path);
++            } else if file_type.is_file() && audio_format(&path).is_some() {
++                if let Ok(rel) = path.strip_prefix(root) {
++                    let rel = rel.to_string_lossy().replace('\\', "/");
++                    out.push((path, rel));
++                }
++            }
++        }
++    }
++    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
++    out
++}
++
++fn scan_folder(root: &Path) -> Result<Library, String> {
++    if !root.is_dir() {
++        return Err(format!("Folder not found: {}", root.display()));
++    }
++    let files = collect_audio_files(root);
++    let mut parsed = Vec::with_capacity(files.len());
++    for (path, rel) in files {
++        match read_track(&path, &rel) {
++            Ok(track) => parsed.push(track),
++            Err(error) => crate::log!("local-sync: skipping {}: {error}", path.display()),
++        }
++    }
++
++    struct AlbumBuild {
++        id: String,
++        title: String,
++        artist: String,
++        release_date: Option<String>,
++        tracks: Vec<usize>,
++    }
++
++    let mut album_map: HashMap<String, AlbumBuild> = HashMap::new();
++    for (index, track) in parsed.iter().enumerate() {
++        let album = album_map
++            .entry(track.album_id.clone())
++            .or_insert_with(|| AlbumBuild {
++                id: track.album_id.clone(),
++                title: track.album_title.clone(),
++                artist: track.album_artist.clone(),
++                release_date: track.release_date.clone(),
++                tracks: Vec::new(),
++            });
++        if album.release_date.is_none() {
++            album.release_date = track.release_date.clone();
++        }
++        album.tracks.push(index);
++    }
++
++    let mut albums: Vec<AlbumBuild> = album_map.into_values().collect();
++    albums.sort_by(|a, b| {
++        normalize_key(&a.artist)
++            .cmp(&normalize_key(&b.artist))
++            .then_with(|| normalize_key(&a.title).cmp(&normalize_key(&b.title)))
++    });
++
++    let mut library = Library {
++        name: hostname(),
++        generated_at: now_ms(),
++        tracks: Vec::new(),
++        albums: Vec::new(),
++        track_paths: HashMap::new(),
++        cover_for_track: HashMap::new(),
++    };
++
++    for album in albums {
++        let mut indices = album.tracks;
++        indices.sort_by(|&a, &b| {
++            let left = &parsed[a];
++            let right = &parsed[b];
++            let disc_left = if left.disc_number > 0 { left.disc_number } else { 1 };
++            let disc_right = if right.disc_number > 0 { right.disc_number } else { 1 };
++            let num_left = if left.track_number > 0 { left.track_number } else { u32::MAX };
++            let num_right = if right.track_number > 0 { right.track_number } else { u32::MAX };
++            disc_left
++                .cmp(&disc_right)
++                .then_with(|| num_left.cmp(&num_right))
++                .then_with(|| normalize_key(&left.title).cmp(&normalize_key(&right.title)))
++                .then_with(|| left.id.cmp(&right.id))
++        });
++
++        let cover_track = indices
++            .iter()
++            .map(|&i| &parsed[i])
++            .find(|track| track.has_cover)
++            .map(|track| track.id.clone());
++        let cover_url = cover_track
++            .as_ref()
++            .map(|id| format!("/api/cover/{id}"));
++
++        let mut track_ids = Vec::with_capacity(indices.len());
++        for index in indices {
++            let track = &parsed[index];
++            let stream_url = format!("/api/stream/{}", track.id);
++            track_ids.push(track.id.clone());
++            library.track_paths.insert(track.id.clone(), track.path.clone());
++            if let Some(cover_id) = cover_track.as_ref() {
++                library
++                    .cover_for_track
++                    .insert(track.id.clone(), cover_id.clone());
++            }
++            library.tracks.push(SyncTrack {
++                id: track.id.clone(),
++                title: track.title.clone(),
++                artists: track.artists.clone(),
++                album: album.title.clone(),
++                album_artist: album.artist.clone(),
++                album_id: album.id.clone(),
++                track_number: track.track_number,
++                disc_number: track.disc_number,
++                duration_ms: track.duration_ms,
++                format: track.format.clone(),
++                lossless: track.lossless,
++                release_date: track.release_date.clone(),
++                isrc: track.isrc.clone(),
++                stream_url,
++                cover_url: cover_url.clone(),
++            });
++        }
++
++        library.albums.push(SyncAlbum {
++            id: album.id,
++            title: album.title,
++            artist: album.artist,
++            release_date: album.release_date,
++            track_ids,
++            cover_url,
++        });
++    }
++
++    Ok(library)
++}
++
++fn spawn_scan(inner: Arc<Inner>, folder: PathBuf) {
++    let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
++    {
++        let mut status = inner.status.lock();
++        status.scanning = true;
++        status.error = None;
++    }
++    let scan_inner = inner.clone();
++    let spawned = std::thread::Builder::new()
++        .name("local-sync-scan".into())
++        .spawn(move || {
++            let result = scan_folder(&folder);
++            if scan_inner.generation.load(Ordering::SeqCst) != generation {
++                return;
++            }
++            let mut status = scan_inner.status.lock();
++            status.scanning = false;
++            match result {
++                Ok(library) => {
++                    crate::log!(
++                        "local-sync: indexed {} tracks in {} albums from {}",
++                        library.tracks.len(),
++                        library.albums.len(),
++                        folder.display()
++                    );
++                    status.library = Some(Arc::new(library));
++                    status.error = None;
++                }
++                Err(error) => {
++                    crate::log!("local-sync: scan failed: {error}");
++                    status.library = None;
++                    status.error = Some(error);
++                }
++            }
++            drop(status);
++            scan_inner.covers.lock().clear();
++        });
++    if let Err(error) = spawned {
++        crate::log!("local-sync: could not start scan thread: {error}");
++        let mut status = inner.status.lock();
++        status.scanning = false;
++        status.error = Some("Could not start scan".into());
++    }
++}
++
++fn header(name: &'static str, value: &str) -> Header {
++    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid HTTP header")
++}
++
++fn respond_json(request: Request, status: u16, body: &str) {
++    let response = Response::from_string(body)
++        .with_status_code(StatusCode(status))
++        .with_header(header("Content-Type", "application/json; charset=utf-8"))
++        .with_header(header("Cache-Control", "no-store"));
++    let _ = request.respond(response);
++}
++
++fn respond_text(request: Request, status: u16, body: &str) {
++    let response = Response::from_string(body)
++        .with_status_code(StatusCode(status))
++        .with_header(header("Content-Type", "text/plain; charset=utf-8"))
++        .with_header(header("Cache-Control", "no-store"));
++    let _ = request.respond(response);
++}
++
++fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
++    query.split('&').find_map(|pair| {
++        let (k, v) = pair.split_once('=')?;
++        (k == key).then_some(v)
++    })
++}
++
++fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
++    if len == 0 {
++        return None;
++    }
++    let spec = value.trim().strip_prefix("bytes=")?;
++    let first = spec.split(',').next()?;
++    let (start_part, end_part) = first.split_once('-')?;
++    let (start, end) = if start_part.is_empty() {
++        let suffix: u64 = end_part.trim().parse().ok()?;
++        if suffix == 0 {
++            return None;
++        }
++        (len.saturating_sub(suffix), len - 1)
++    } else {
++        let start: u64 = start_part.trim().parse().ok()?;
++        let end = if end_part.trim().is_empty() {
++            len - 1
++        } else {
++            end_part.trim().parse::<u64>().ok()?.min(len - 1)
++        };
++        (start, end)
++    };
++    (start <= end && start < len).then_some((start, end))
++}
++
++fn handle_stream(lib: &Library, request: Request, id: &str) {
++    let Some(path) = lib.track_paths.get(id) else {
++        respond_text(request, 404, "Not found");
++        return;
++    };
++    let Ok(mut file) = File::open(path) else {
++        respond_text(request, 404, "File not found");
++        return;
++    };
++    let Ok(meta) = file.metadata() else {
++        respond_text(request, 500, "Could not read file");
++        return;
++    };
++    let len = meta.len();
++    let format = audio_format(path).unwrap_or_default();
++    let mime = content_type(&format);
++    let is_head = request.method() == &Method::Head;
++    let range = request
++        .headers()
++        .iter()
++        .find(|h| h.field.equiv("Range"))
++        .map(|h| h.value.as_str().to_string());
++
++    if let Some(range_header) = range {
++        let Some((start, end)) = parse_range(&range_header, len) else {
++            let response = Response::empty(StatusCode(416))
++                .with_header(header("Content-Range", &format!("bytes */{len}")));
++            let _ = request.respond(response);
++            return;
++        };
++        let count = end - start + 1;
++        if file.seek(SeekFrom::Start(start)).is_err() {
++            respond_text(request, 500, "Could not read file");
++            return;
++        }
++        let headers = vec![
++            header("Content-Type", mime),
++            header("Accept-Ranges", "bytes"),
++            header("Content-Range", &format!("bytes {start}-{end}/{len}")),
++            header("Cache-Control", "no-store"),
++        ];
++        if is_head {
++            let response = Response::empty(StatusCode(206))
++                .with_header(header("Content-Type", mime))
++                .with_header(header("Accept-Ranges", "bytes"))
++                .with_header(header("Content-Range", &format!("bytes {start}-{end}/{len}")))
++                .with_header(header("Content-Length", &count.to_string()))
++                .with_chunked_threshold(usize::MAX);
++            let _ = request.respond(response);
++            return;
++        }
++        let response = Response::new(StatusCode(206), headers, file.take(count), Some(count as usize), None)
++            .with_chunked_threshold(usize::MAX);
++        let _ = request.respond(response);
++        return;
++    }
++
++    if is_head {
++        let response = Response::empty(StatusCode(200))
++            .with_header(header("Content-Type", mime))
++            .with_header(header("Accept-Ranges", "bytes"))
++            .with_header(header("Content-Length", &len.to_string()))
++            .with_chunked_threshold(usize::MAX);
++        let _ = request.respond(response);
++        return;
++    }
++
++    let response = Response::new(
++        StatusCode(200),
++        vec![
++            header("Content-Type", mime),
++            header("Accept-Ranges", "bytes"),
++            header("Cache-Control", "no-store"),
++        ],
++        file,
++        Some(len as usize),
++        None,
++    )
++    .with_chunked_threshold(usize::MAX);
++    let _ = request.respond(response);
++}
++
++fn cover_from_file(path: &Path) -> Option<(String, Vec<u8>)> {
++    let tagged = read_tagged(path).ok()?;
++    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
++    let picture = tag.pictures().first()?;
++    let mime = picture
++        .mime_type()
++        .map(|m| m.as_str().to_string())
++        .unwrap_or_else(|| "image/jpeg".into());
++    Some((mime, picture.data().to_vec()))
++}
++
++fn handle_cover(inner: &Inner, lib: &Library, request: Request, id: &str) {
++    let cover_id = lib
++        .cover_for_track
++        .get(id)
++        .cloned()
++        .unwrap_or_else(|| id.to_string());
++    let cached = inner.covers.lock().get(&cover_id).cloned();
++    let (mime, data) = if let Some(hit) = cached {
++        (hit.0.clone(), hit.1.clone())
++    } else {
++        let Some(path) = lib.track_paths.get(&cover_id) else {
++            respond_text(request, 404, "Not found");
++            return;
++        };
++        let Some((mime, data)) = cover_from_file(path) else {
++            respond_text(request, 404, "No cover");
++            return;
++        };
++        {
++            let mut covers = inner.covers.lock();
++            if covers.len() >= MAX_COVER_CACHE {
++                covers.clear();
++            }
++            covers.insert(cover_id, Arc::new((mime.clone(), data.clone())));
++        }
++        (mime, data)
++    };
++
++    let response = Response::from_data(data)
++        .with_header(header("Content-Type", &mime))
++        .with_header(header("Cache-Control", "public, max-age=3600"))
++        .with_chunked_threshold(usize::MAX);
++    let _ = request.respond(response);
++}
++
++fn handle_request(inner: Arc<Inner>, request: Request) {
++    let url = request.url().to_string();
++    let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
++    let supplied = query_param(query, "token")
++        .map(str::to_string)
++        .or_else(|| {
++            request
++                .headers()
++                .iter()
++                .find(|h| h.field.equiv("X-Monochrome-Token"))
++                .map(|h| h.value.as_str().to_string())
++        })
++        .unwrap_or_default();
++
++    let (expected_token, library) = {
++        let status = inner.status.lock();
++        (status.token.clone(), status.library.clone())
++    };
++    if !supplied.eq_ignore_ascii_case(&expected_token) {
++        respond_json(request, 401, r#"{"error":"unauthorized"}"#);
++        return;
++    }
++
++    if !matches!(request.method(), Method::Get | Method::Head) {
++        respond_text(request, 405, "Method not allowed");
++        return;
++    }
++
++    if path == "/api/ping" {
++        respond_json(request, 200, r#"{"app":"monochrome-desktop","version":1}"#);
++        return;
++    }
++
++    let Some(lib) = library else {
++        respond_json(
++            request,
++            503,
++            r#"{"error":"not_ready","message":"The desktop app is still scanning the folder or no folder is shared."}"#,
++        );
++        return;
++    };
++
++    match path {
++        "/api/library" => {
++            let body = LibraryResponse {
++                version: 1,
++                name: &lib.name,
++                generated_at: lib.generated_at,
++                tracks: &lib.tracks,
++                albums: &lib.albums,
++            };
++            match serde_json::to_string(&body) {
++                Ok(json) => respond_json(request, 200, &json),
++                Err(error) => respond_json(request, 500, &format!(r#"{{"error":"serialize","message":"{error}"}}"#)),
++            }
++        }
++        _ if path.starts_with("/api/stream/") => {
++            let id = &path["/api/stream/".len()..];
++            handle_stream(&lib, request, id);
++        }
++        _ if path.starts_with("/api/cover/") => {
++            let id = &path["/api/cover/".len()..];
++            handle_cover(&inner, &lib, request, id);
++        }
++        _ => respond_text(request, 404, "Not found"),
++    }
++}
++
++fn start_server(inner: Arc<Inner>) -> Option<u16> {
++    for offset in 0..PORT_ATTEMPTS {
++        let port = DEFAULT_PORT + offset;
++        match Server::http(("0.0.0.0", port)) {
++            Ok(server) => {
++                let server_inner = inner.clone();
++                let spawned = std::thread::Builder::new()
++                    .name("local-sync-http".into())
++                    .spawn(move || {
++                        for request in server.incoming_requests() {
++                            let inner = server_inner.clone();
++                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                                handle_request(inner, request);
++                            }));
++                        }
++                    });
++                if spawned.is_ok() {
++                    return Some(port);
++                }
++                crate::log!("local-sync: could not start HTTP thread on port {port}");
++            }
++            Err(error) => {
++                crate::log!("local-sync: port {port} unavailable: {error}");
++            }
++        }
++    }
++    None
++}
++
++pub fn setup(app: &AppHandle) {
++    let config_path = app
++        .path()
++        .app_config_dir()
++        .ok()
++        .map(|dir| dir.join(CONFIG_FILE));
++    let config = load_config(config_path.as_deref());
++    let token = config
++        .token
++        .map(|t| t.trim().to_ascii_uppercase())
++        .filter(|t| !t.is_empty())
++        .unwrap_or_else(generate_token);
++    let folder = config
++        .folder
++        .map(PathBuf::from)
++        .filter(|path| path.is_dir());
++
++    let inner = Arc::new(Inner {
++        config_path,
++        status: Mutex::new(Status {
++            folder: folder.clone(),
++            token,
++            port: None,
++            scanning: false,
++            error: None,
++            library: None,
++        }),
++        covers: Mutex::new(HashMap::new()),
++        generation: AtomicU64::new(0),
++    });
++
++    let port = start_server(inner.clone());
++    {
++        let mut status = inner.status.lock();
++        status.port = port;
++        if port.is_none() {
++            status.error = Some("Could not open a port for phone sync".into());
++        }
++    }
++    save_config(&inner);
++    crate::log!(
++        "local-sync: listening on port {:?}, folder {:?}",
++        port,
++        folder.as_ref().map(|p| p.display().to_string())
++    );
++
++    if let Some(folder) = folder {
++        spawn_scan(inner.clone(), folder);
++    }
++
++    app.manage(LocalSync { inner });
++}
++
++#[tauri::command]
++pub fn local_sync_status(state: State<'_, LocalSync>) -> LocalSyncView {
++    view(&state.inner)
++}
++
++#[tauri::command]
++pub async fn local_sync_choose_folder(state: State<'_, LocalSync>) -> Result<LocalSyncView, String> {
++    let inner = state.inner.clone();
++    let start_dir = inner.status.lock().folder.clone();
++    let picked = tauri::async_runtime::spawn_blocking(move || {
++        let mut dialog = rfd::FileDialog::new().set_title("Choose a folder to share with Monochrome for iPhone");
++        if let Some(dir) = start_dir {
++            dialog = dialog.set_directory(dir);
++        }
++        dialog.pick_folder()
++    })
++    .await
++    .map_err(|e| e.to_string())?;
++    let Some(folder) = picked else {
++        return Ok(view(&inner));
++    };
++    {
++        let mut status = inner.status.lock();
++        status.folder = Some(folder.clone());
++        status.error = None;
++    }
++    save_config(&inner);
++    spawn_scan(inner.clone(), folder);
++    Ok(view(&inner))
++}
++
++#[tauri::command]
++pub fn local_sync_set_folder(folder: String, state: State<'_, LocalSync>) -> Result<LocalSyncView, String> {
++    let inner = state.inner.clone();
++    let path = PathBuf::from(folder.trim());
++    if !path.is_dir() {
++        return Err(format!("Folder not found: {}", path.display()));
++    }
++    {
++        let mut status = inner.status.lock();
++        status.folder = Some(path.clone());
++        status.error = None;
++    }
++    save_config(&inner);
++    spawn_scan(inner.clone(), path);
++    Ok(view(&inner))
++}
++
++#[tauri::command]
++pub fn local_sync_rescan(state: State<'_, LocalSync>) -> Result<LocalSyncView, String> {
++    let inner = state.inner.clone();
++    let folder = inner
++        .status
++        .lock()
++        .folder
++        .clone()
++        .ok_or_else(|| "No folder is selected for phone sync".to_string())?;
++    spawn_scan(inner.clone(), folder);
++    Ok(view(&inner))
++}
++
++#[tauri::command]
++pub fn local_sync_clear(state: State<'_, LocalSync>) -> LocalSyncView {
++    let inner = state.inner.clone();
++    inner.generation.fetch_add(1, Ordering::SeqCst);
++    {
++        let mut status = inner.status.lock();
++        status.folder = None;
++        status.library = None;
++        status.scanning = false;
++        status.error = None;
++    }
++    save_config(&inner);
++    inner.covers.lock().clear();
++    view(&inner)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn range_parsing() {
++        assert_eq!(parse_range("bytes=0-99", 1000), Some((0, 99)));
++        assert_eq!(parse_range("bytes=900-", 1000), Some((900, 999)));
++        assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
++        assert_eq!(parse_range("bytes=0-9999", 1000), Some((0, 999)));
++        assert_eq!(parse_range("bytes=1000-", 1000), None);
++        assert_eq!(parse_range("nope", 1000), None);
++    }
++
++    #[test]
++    fn album_grouping_fallback() {
++        let (title, artist, _) = resolve_album_info(None, None, "Artist", "Folder Album");
++        assert_eq!(title, "Folder Album");
++        assert_eq!(artist, "Artist");
++        let (title, artist, _) = resolve_album_info(Some("Record"), Some("Various Artists"), "Track Artist", "");
++        assert_eq!(title, "Record");
++        assert_eq!(artist, "Various Artists");
++    }
++}
+-- 
+2.42.0.windows.2
+

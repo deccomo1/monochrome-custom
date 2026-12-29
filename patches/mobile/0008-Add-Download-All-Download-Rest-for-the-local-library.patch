@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 17:31:03 +1100
+Subject: [PATCH 08/15] Add Download All / Download Rest for the local library
+
+---
+ ios/Monochrome/Data/DesktopLibraryStore.swift | 17 +++++++++-
+ .../UI/Screens/DesktopLibraryScreen.swift     | 34 ++++++++++++++++---
+ 2 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/ios/Monochrome/Data/DesktopLibraryStore.swift b/ios/Monochrome/Data/DesktopLibraryStore.swift
+index c7d677e..e797551 100644
+--- a/ios/Monochrome/Data/DesktopLibraryStore.swift
++++ b/ios/Monochrome/Data/DesktopLibraryStore.swift
+@@ -354,6 +354,11 @@ final class DesktopLibraryStore {
+             }
+             try? FileManager.default.removeItem(at: destination)
+             try FileManager.default.moveItem(at: temporary, to: destination)
++            guard configured else {
++                try? FileManager.default.removeItem(at: destination)
++                downloadStatus[track.id] = nil
++                return
++            }
+             DesktopStreams.shared.setLocal(trackId: track.id, url: destination, format: source.format, lossless: source.lossless)
+             downloadStatus[track.id] = .downloaded
+             if error == DesktopLibraryError.downloadFailed.localizedDescription { error = nil }
+@@ -363,12 +368,22 @@ final class DesktopLibraryStore {
+         }
+     }
+ 
+-    func downloadAlbum(_ tracks: [Track]) async {
++    /// Downloads every track that isn't already downloaded or currently downloading.
++    /// Used for both albums and the "Download All" / "Download Rest" library action.
++    func downloadCollection(_ tracks: [Track]) async {
+         for track in tracks where !isDownloaded(track.id) && !isDownloading(track.id) {
+             await download(track: track)
+         }
+     }
+ 
++    func downloadAlbum(_ tracks: [Track]) async {
++        await downloadCollection(tracks)
++    }
++
++    func downloadLibrary(_ tracks: [Track]) async {
++        await downloadCollection(tracks)
++    }
++
+     func removeDownload(trackId: String) {
+         guard let source = formats[trackId] else { return }
+         let file = Self.downloadURL(trackId: trackId, format: source.format)
+diff --git a/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+index 5ed6620..b52c1ee 100644
+--- a/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
++++ b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+@@ -77,6 +77,10 @@ struct DesktopLibraryPage: View {
+ 
+     private var connected: some View {
+         let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
++        let allTracks = desktop.tracks
++        let remainingDownloads = allTracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }.count
++        let hasDownloaded = allTracks.contains { desktop.isDownloaded($0.id) }
++        let libraryDownloading = allTracks.contains { desktop.isDownloading($0.id) }
+         return ScrollView {
+             LazyVStack(alignment: .leading, spacing: 0) {
+                 HStack(spacing: 12) {
+@@ -154,16 +158,30 @@ struct DesktopLibraryPage: View {
+                     }
+                 } else {
+                     HStack(spacing: 10) {
+-                        Text("\(desktop.tracks.count) songs")
+-                            .mono(.bodyMedium)
+-                            .foregroundStyle(Mono.muted)
+-                            .frame(maxWidth: .infinity, alignment: .leading)
+                         PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+                             player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
+                         }
+                         PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+                             player.play(desktop.tracks, from: String(localized: "Local Files"))
+                         }
++                        PillButton(
++                            title: libraryDownloading
++                                ? String(localized: "Downloading…")
++                                : remainingDownloads == 0
++                                  ? String(localized: "Downloaded")
++                                  : hasDownloaded
++                                    ? String(localized: "Download Rest")
++                                    : String(localized: "Download All"),
++                            icon: libraryDownloading
++                                ? nil
++                                : remainingDownloads == 0
++                                  ? "checkmark.circle.fill"
++                                  : "arrow.down.circle"
++                        ) {
++                            guard !libraryDownloading, remainingDownloads > 0 else { return }
++                            Task { await desktop.downloadLibrary(allTracks) }
++                        }
++                        Spacer(minLength: 0)
+                     }
+                     .padding(.horizontal, 20)
+                     .padding(.top, 12)
+@@ -329,6 +347,10 @@ private struct DesktopAlbumSheet: View {
+         tracks.contains { desktop.isDownloading($0.id) }
+     }
+ 
++    private var hasDownloaded: Bool {
++        tracks.contains { desktop.isDownloaded($0.id) }
++    }
++
+     var body: some View {
+         NavigationStack {
+             ScrollView {
+@@ -363,7 +385,9 @@ private struct DesktopAlbumSheet: View {
+                                 ? String(localized: "Downloading…")
+                                 : pendingDownloads.isEmpty
+                                   ? String(localized: "Downloaded")
+-                                  : String(localized: "Download"),
++                                  : hasDownloaded
++                                    ? String(localized: "Download Rest")
++                                    : String(localized: "Download"),
+                             icon: isDownloading
+                                 ? nil
+                                 : pendingDownloads.isEmpty
+-- 
+2.42.0.windows.2
+

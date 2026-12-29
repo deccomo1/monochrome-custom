@@ -1,0 +1,904 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 15:06:24 +1100
+Subject: [PATCH 01/15] Add desktop local files sync and albums
+
+---
+ .github/workflows/build-ios-ipa.yml           |  55 +++
+ ios/Monochrome/App/AppModel.swift             |   2 +
+ ios/Monochrome/App/MonochromeApp.swift        |   4 +-
+ ios/Monochrome/Data/CoreData.swift            |   8 +-
+ ios/Monochrome/Data/DesktopLibraryStore.swift | 349 ++++++++++++++++++
+ ios/Monochrome/Info.plist                     |   9 +-
+ .../UI/Screens/DesktopLibraryScreen.swift     | 313 ++++++++++++++++
+ ios/Monochrome/UI/Screens/LibraryScreen.swift |   3 +-
+ ios/project.yml                               |   5 +-
+ 9 files changed, 743 insertions(+), 5 deletions(-)
+ create mode 100644 .github/workflows/build-ios-ipa.yml
+ create mode 100644 ios/Monochrome/Data/DesktopLibraryStore.swift
+ create mode 100644 ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+
+diff --git a/.github/workflows/build-ios-ipa.yml b/.github/workflows/build-ios-ipa.yml
+new file mode 100644
+index 0000000..8bc109c
+--- /dev/null
++++ b/.github/workflows/build-ios-ipa.yml
+@@ -0,0 +1,55 @@
++name: Build unsigned iOS IPA
++
++on:
++  workflow_dispatch:
++  push:
++    branches: [desktop-local-sync]
++
++permissions:
++  contents: read
++
++jobs:
++  ios:
++    runs-on: macos-26
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: dtolnay/rust-toolchain@master
++        with:
++          toolchain: 1.100.1
++          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
++
++      - uses: Swatinem/rust-cache@v2
++        with:
++          workspaces: core
++
++      - name: Install XcodeGen
++        run: brew install xcodegen
++
++      - name: Build core
++        run: core/build-ios.sh
++
++      - name: Archive
++        working-directory: ios
++        run: |
++          xcodegen generate
++          xcodebuild archive \
++            -project Monochrome.xcodeproj \
++            -scheme Monochrome \
++            -configuration Release \
++            -destination 'generic/platform=iOS' \
++            -archivePath "$RUNNER_TEMP/Monochrome.xcarchive" \
++            CODE_SIGNING_ALLOWED=NO \
++            CODE_SIGNING_REQUIRED=NO
++
++      - name: Package IPA
++        run: |
++          mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
++          cp -R "$RUNNER_TEMP/Monochrome.xcarchive/Products/Applications/Monochrome.app" "$RUNNER_TEMP/ipa/Payload/"
++          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/Monochrome-DesktopLocalSync-unsigned.ipa" Payload)
++
++      - uses: actions/upload-artifact@v4
++        with:
++          name: ios-ipa
++          path: dist/*.ipa
++          if-no-files-found: error
+diff --git a/ios/Monochrome/App/AppModel.swift b/ios/Monochrome/App/AppModel.swift
+index ee8380a..3d2ef62 100644
+--- a/ios/Monochrome/App/AppModel.swift
++++ b/ios/Monochrome/App/AppModel.swift
+@@ -144,6 +144,7 @@ final class AppModel {
+     let session: SessionStore
+     let account: AccountStore
+     let downloads: DownloadStore
++    let desktop: DesktopLibraryStore
+     let player: PlayerEngine
+     let router = Router()
+     let devices: DeviceConnect
+@@ -152,6 +153,7 @@ final class AppModel {
+ 
+     init(data: MonoData) {
+         self.data = data
++        desktop = DesktopLibraryStore()
+         library = LibraryStore(data: data)
+         home = HomeFeedStore(data: data)
+         session = SessionStore(data: data)
+diff --git a/ios/Monochrome/App/MonochromeApp.swift b/ios/Monochrome/App/MonochromeApp.swift
+index b752ee8..a8048e3 100644
+--- a/ios/Monochrome/App/MonochromeApp.swift
++++ b/ios/Monochrome/App/MonochromeApp.swift
+@@ -16,12 +16,14 @@ struct MonochromeApp: App {
+                 .environment(model.account)
+                 .environment(model.session)
+                 .environment(model.downloads)
++                .environment(model.desktop)
+                 .environment(model.devices)
+                 .environment(model.party)
+                 .monoAppearance()
+                 .task {
+                     CustomThemeStore.shared.loader = (model.data as? CoreData)?.core.themeFonts()
+                     await model.start()
++                    await model.desktop.refreshIfConfigured()
+                 }
+                 .onOpenURL { url in
+                     if url.scheme != AccountStore.callbackScheme || !model.account.handleCallback(url) {
+@@ -32,7 +34,7 @@ struct MonochromeApp: App {
+                     if let url = a.webpageURL { _ = model.router.openLink(url.absoluteString) }
+                 }
+                 .onChange(of: phase, initial: true) { _, p in
+-                    if p == .active { model.data.shared.setActive(active: true); model.account.refreshIfStale(); model.devices.reconnect(); model.party.reconnect(); Updater.shared.checkIfDue() }
++                    if p == .active { model.data.shared.setActive(active: true); model.account.refreshIfStale(); model.devices.reconnect(); model.party.reconnect(); Updater.shared.checkIfDue(); Task { await model.desktop.refreshIfConfigured() } }
+                     if p == .background { model.player.saveQueue(); model.data.shared.setActive(active: false) }
+                 }
+         }
+diff --git a/ios/Monochrome/Data/CoreData.swift b/ios/Monochrome/Data/CoreData.swift
+index 6e58050..eb19a98 100644
+--- a/ios/Monochrome/Data/CoreData.swift
++++ b/ios/Monochrome/Data/CoreData.swift
+@@ -186,6 +186,7 @@ final class CoreData: MonoData, @unchecked Sendable {
+     }
+ 
+     func resolveStream(trackId: String, quality: StreamQuality) async throws -> StreamInfo {
++        if let info = DesktopStreams.shared.streamInfo(trackId: trackId, quality: quality) { return info }
+         let param = qualityInfo(quality: .init(quality)).param
+         let info = try await mapped { try await self.core.streams().resolve(trackId: trackId, quality: param) }
+         guard let s = StreamInfo(info) else { throw MonoError.unavailable }
+@@ -193,6 +194,7 @@ final class CoreData: MonoData, @unchecked Sendable {
+     }
+ 
+     func probe(_ stream: StreamInfo, trackId: String) async -> AudioProbe? {
++        if DesktopStreams.shared.isDesktop(trackId) { return nil }
+         let streams = core.streams()
+         let param = qualityInfo(quality: .init(stream.quality)).param
+         if let saved = streams.saved(trackId: trackId, quality: param) { return AudioProbe(saved) }
+@@ -202,10 +204,14 @@ final class CoreData: MonoData, @unchecked Sendable {
+     }
+ 
+     func reportStream(trackId: String, ok: Bool) {
++        if DesktopStreams.shared.isDesktop(trackId) { return }
+         core.streams().report(trackId: trackId, ok: ok)
+     }
+ 
+-    func canChooseSource(trackId: String) -> Bool { core.streams().canChooseSource(trackId: trackId) }
++    func canChooseSource(trackId: String) -> Bool {
++        if DesktopStreams.shared.isDesktop(trackId) { return false }
++        return core.streams().canChooseSource(trackId: trackId)
++    }
+ 
+     func sourceChoice(trackId: String) -> SourceChoice { SourceChoice(core.streams().sourceChoice(trackId: trackId)) }
+ 
+diff --git a/ios/Monochrome/Data/DesktopLibraryStore.swift b/ios/Monochrome/Data/DesktopLibraryStore.swift
+new file mode 100644
+index 0000000..e8297ed
+--- /dev/null
++++ b/ios/Monochrome/Data/DesktopLibraryStore.swift
+@@ -0,0 +1,349 @@
++import Foundation
++import Observation
++
++struct DesktopLibraryPayload: Codable, Sendable {
++    struct TrackItem: Codable, Sendable {
++        var id: String
++        var title: String
++        var artists: [String]
++        var album: String
++        var albumArtist: String
++        var albumId: String
++        var trackNumber: Int
++        var discNumber: Int
++        var durationMs: Int64
++        var format: String
++        var lossless: Bool
++        var releaseDate: String?
++        var isrc: String?
++        var streamUrl: String
++        var coverUrl: String?
++    }
++
++    struct AlbumItem: Codable, Sendable {
++        var id: String
++        var title: String
++        var artist: String
++        var releaseDate: String?
++        var trackIds: [String]
++        var coverUrl: String?
++    }
++
++    var version: Int
++    var name: String
++    var generatedAt: Int64
++    var tracks: [TrackItem]
++    var albums: [AlbumItem]
++}
++
++final class DesktopStreams: @unchecked Sendable {
++    static let shared = DesktopStreams()
++
++    private struct Entry {
++        let url: URL
++        let format: String
++        let lossless: Bool
++    }
++
++    private let lock = NSLock()
++    private var entries: [String: Entry] = [:]
++
++    func replace(_ next: [String: (url: URL, format: String, lossless: Bool)]) {
++        lock.lock()
++        defer { lock.unlock() }
++        entries = next.mapValues { Entry(url: $0.url, format: $0.format, lossless: $0.lossless) }
++    }
++
++    func clear() {
++        lock.lock()
++        entries.removeAll()
++        lock.unlock()
++    }
++
++    func isDesktop(_ trackId: String) -> Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        return entries[trackId] != nil
++    }
++
++    func streamInfo(trackId: String, quality: StreamQuality) -> StreamInfo? {
++        lock.lock()
++        defer { lock.unlock() }
++        guard let entry = entries[trackId] else { return nil }
++        return StreamInfo(
++            url: entry.url,
++            format: entry.format,
++            source: "Local Files",
++            lossless: entry.lossless,
++            bitrate: nil,
++            quality: quality,
++            excluded: 0,
++            choice: nil,
++            resolvedAt: Int64(Date().timeIntervalSince1970 * 1000)
++        )
++    }
++}
++
++enum DesktopLibraryError: LocalizedError {
++    case badAddress
++    case missingCode
++    case unauthorized
++    case notReady
++    case server(Int)
++
++    var errorDescription: String? {
++        switch self {
++        case .badAddress:
++            String(localized: "Enter a valid desktop address, like http://192.168.1.20:48321")
++        case .missingCode:
++            String(localized: "Enter the pairing code shown in Monochrome Desktop.")
++        case .unauthorized:
++            String(localized: "Pairing code is incorrect. Check Monochrome Desktop → Library → Local Files.")
++        case .notReady:
++            String(localized: "Monochrome Desktop is still scanning the shared folder. Try again in a moment.")
++        case .server(let code):
++            String(localized: "Desktop returned an error (\(code)).")
++        }
++    }
++}
++
++@MainActor
++@Observable
++final class DesktopLibraryStore {
++    private(set) var configured = false
++    private(set) var loading = false
++    private(set) var loaded = false
++    private(set) var name = ""
++    private(set) var tracks: [Track] = []
++    private(set) var albums: [Album] = []
++    private(set) var albumTracks: [String: [Track]] = [:]
++    private(set) var error: String?
++    private(set) var lastAddress = ""
++    private(set) var lastToken = ""
++
++    @ObservationIgnored private let defaults = UserDefaults.standard
++    @ObservationIgnored private var baseURL: URL?
++    @ObservationIgnored private var token = ""
++    private let urlKey = "desktopLibraryURL"
++    private let tokenKey = "desktopLibraryToken"
++
++    init() {
++        let savedURL = defaults.string(forKey: urlKey) ?? ""
++        let savedToken = defaults.string(forKey: tokenKey) ?? ""
++        lastAddress = savedURL
++        lastToken = savedToken
++        guard let url = Self.normalize(savedURL), !savedToken.isEmpty else { return }
++        baseURL = url
++        token = savedToken
++        configured = true
++        if let payload = Self.readCache() {
++            apply(payload, base: url, token: savedToken, persist: false)
++        }
++    }
++
++    static func normalize(_ input: String) -> URL? {
++        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !text.isEmpty else { return nil }
++        if !text.contains("://") { text = "http://\(text)" }
++        guard var components = URLComponents(string: text),
++              let scheme = components.scheme?.lowercased(),
++              scheme == "http" || scheme == "https",
++              components.host != nil else { return nil }
++        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
++        components.path = trimmedPath.isEmpty ? "" : "/\(trimmedPath)"
++        components.query = nil
++        components.fragment = nil
++        return components.url
++    }
++
++    static func endpoint(base: URL, path: String, token: String?) -> URL? {
++        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
++        let prefix = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
++        let suffix = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
++        let joined = [prefix, suffix].filter { !$0.isEmpty }.joined(separator: "/")
++        components.path = "/\(joined)"
++        if let token { components.queryItems = [URLQueryItem(name: "token", value: token)] }
++        return components.url
++    }
++
++    private static func cacheURL() -> URL {
++        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
++            ?? FileManager.default.temporaryDirectory
++        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        return directory.appendingPathComponent("desktop-library.json")
++    }
++
++    private static func readCache() -> DesktopLibraryPayload? {
++        guard let data = try? Data(contentsOf: cacheURL()) else { return nil }
++        return try? JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
++    }
++
++    private static func message(for error: Error) -> String {
++        if let localized = error as? LocalizedError, let description = localized.errorDescription {
++            return description
++        }
++        if error is URLError {
++            return String(localized: "Couldn't reach Monochrome Desktop. Make sure it's open on the same Wi-Fi network and sharing is on.")
++        }
++        if error is DecodingError {
++            return String(localized: "Monochrome Desktop sent an unexpected response. Make sure both apps are up to date.")
++        }
++        return error.localizedDescription
++    }
++
++    func connect(address: String, code: String) async -> Bool {
++        guard let base = Self.normalize(address) else {
++            error = DesktopLibraryError.badAddress.localizedDescription
++            return false
++        }
++        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
++        guard !trimmedCode.isEmpty else {
++            error = DesktopLibraryError.missingCode.localizedDescription
++            return false
++        }
++        loading = true
++        error = nil
++        defer { loading = false }
++        do {
++            let data = try await fetch(base: base, token: trimmedCode)
++            let payload = try JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
++            let displayAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
++            baseURL = base
++            token = trimmedCode
++            configured = true
++            lastAddress = displayAddress
++            lastToken = trimmedCode
++            defaults.set(displayAddress, forKey: urlKey)
++            defaults.set(trimmedCode, forKey: tokenKey)
++            apply(payload, base: base, token: trimmedCode, persist: true, raw: data)
++            return true
++        } catch {
++            self.error = Self.message(for: error)
++            return false
++        }
++    }
++
++    func refresh() async {
++        guard configured, let base = baseURL, !loading else { return }
++        loading = true
++        error = nil
++        defer { loading = false }
++        do {
++            let data = try await fetch(base: base, token: token)
++            let payload = try JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
++            apply(payload, base: base, token: token, persist: true, raw: data)
++        } catch {
++            self.error = Self.message(for: error)
++            loaded = true
++        }
++    }
++
++    func refreshIfConfigured() async {
++        guard configured else { return }
++        await refresh()
++    }
++
++    func disconnect() {
++        defaults.removeObject(forKey: urlKey)
++        defaults.removeObject(forKey: tokenKey)
++        configured = false
++        baseURL = nil
++        token = ""
++        name = ""
++        tracks = []
++        albums = []
++        albumTracks = [:]
++        loaded = false
++        error = nil
++        lastAddress = ""
++        lastToken = ""
++        DesktopStreams.shared.clear()
++        try? FileManager.default.removeItem(at: Self.cacheURL())
++    }
++
++    private func fetch(base: URL, token: String) async throws -> Data {
++        guard let url = Self.endpoint(base: base, path: "api/library", token: nil) else {
++            throw DesktopLibraryError.badAddress
++        }
++        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
++        request.setValue(token, forHTTPHeaderField: "X-Monochrome-Token")
++        let (data, response) = try await URLSession.shared.data(for: request)
++        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
++        switch http.statusCode {
++        case 200..<300: return data
++        case 401, 403: throw DesktopLibraryError.unauthorized
++        case 503: throw DesktopLibraryError.notReady
++        default: throw DesktopLibraryError.server(http.statusCode)
++        }
++    }
++
++    private func apply(_ payload: DesktopLibraryPayload, base: URL, token: String, persist: Bool, raw: Data? = nil) {
++        var albumCover: [String: String] = [:]
++        for album in payload.albums {
++            if let coverPath = album.coverUrl, let url = Self.endpoint(base: base, path: coverPath, token: token) {
++                albumCover[album.id] = url.absoluteString
++            }
++        }
++
++        var streams: [String: (url: URL, format: String, lossless: Bool)] = [:]
++        var mappedTracks: [Track] = []
++        for item in payload.tracks {
++            guard let streamURL = Self.endpoint(base: base, path: item.streamUrl, token: token) else { continue }
++            let artists = (item.artists.isEmpty ? [String(localized: "Unknown artist")] : item.artists)
++                .map { ArtistRef(id: "", name: $0) }
++            let artwork: String? = {
++                if let coverPath = item.coverUrl, let url = Self.endpoint(base: base, path: coverPath, token: token) {
++                    return url.absoluteString
++                }
++                return albumCover[item.albumId]
++            }()
++            mappedTracks.append(Track(
++                id: item.id,
++                title: item.title,
++                artists: artists,
++                albumId: item.albumId,
++                albumTitle: item.album,
++                artwork: artwork,
++                durationMs: item.durationMs,
++                explicit: false,
++                trackNumber: item.trackNumber > 0 ? item.trackNumber : nil,
++                discNumber: item.discNumber > 0 ? item.discNumber : nil,
++                playable: true,
++                isrc: item.isrc,
++                releaseDate: item.releaseDate
++            ))
++            streams[item.id] = (url: streamURL, format: item.format, lossless: item.lossless)
++        }
++
++        let byId = Dictionary(mappedTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
++        var mappedAlbums: [Album] = []
++        var mappedAlbumTracks: [String: [Track]] = [:]
++        for album in payload.albums {
++            let list = album.trackIds.compactMap { byId[$0] }
++            guard !list.isEmpty else { continue }
++            let artist = album.artist.trimmingCharacters(in: .whitespacesAndNewlines)
++            mappedAlbums.append(Album(
++                id: album.id,
++                title: album.title,
++                artists: [ArtistRef(id: "", name: artist.isEmpty ? String(localized: "Unknown artist") : artist)],
++                artwork: albumCover[album.id],
++                releaseDate: album.releaseDate,
++                type: "ALBUM",
++                explicit: false,
++                label: nil,
++                trackCount: list.count
++            ))
++            mappedAlbumTracks[album.id] = list
++        }
++
++        name = payload.name
++        tracks = mappedTracks
++        albums = mappedAlbums
++        albumTracks = mappedAlbumTracks
++        loaded = true
++        DesktopStreams.shared.replace(streams)
++        if persist, let raw {
++            try? raw.write(to: Self.cacheURL(), options: .atomic)
++        }
++    }
++}
+diff --git a/ios/Monochrome/Info.plist b/ios/Monochrome/Info.plist
+index efe1623..3c017cb 100644
+--- a/ios/Monochrome/Info.plist
++++ b/ios/Monochrome/Info.plist
+@@ -39,12 +39,19 @@
+ 		<string>sidestore</string>
+ 		<string>feather</string>
+ 	</array>
++	<key>NSAppTransportSecurity</key>
++	<dict>
++		<key>NSAllowsArbitraryLoads</key>
++		<true/>
++		<key>NSAllowsLocalNetworking</key>
++		<true/>
++	</dict>
+ 	<key>NSBonjourServices</key>
+ 	<array>
+ 		<string>_googlecast._tcp</string>
+ 	</array>
+ 	<key>NSLocalNetworkUsageDescription</key>
+-	<string>Monochrome looks for Chromecasts on your Wi-Fi so you can play music on them.</string>
++	<string>Monochrome uses your local network to find Chromecasts and sync local files from Monochrome Desktop.</string>
+ 	<key>UIApplicationSceneManifest</key>
+ 	<dict>
+ 		<key>UIApplicationSupportsMultipleScenes</key>
+diff --git a/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+new file mode 100644
+index 0000000..c57fc2e
+--- /dev/null
++++ b/ios/Monochrome/UI/Screens/DesktopLibraryScreen.swift
+@@ -0,0 +1,313 @@
++import SwiftUI
++
++struct DesktopLibraryPage: View {
++    @Environment(DesktopLibraryStore.self) private var desktop
++    @Environment(PlayerEngine.self) private var player
++    @State private var address = ""
++    @State private var code = ""
++    @State private var selectedAlbum: Album?
++    @State private var connecting = false
++
++    var body: some View {
++        Group {
++            if desktop.configured {
++                connected
++            } else {
++                connectForm
++            }
++        }
++        .task {
++            if address.isEmpty { address = desktop.lastAddress }
++            if code.isEmpty { code = desktop.lastToken }
++            await desktop.refreshIfConfigured()
++        }
++    }
++
++    private var connectForm: some View {
++        ScrollView {
++            VStack(alignment: .leading, spacing: 14) {
++                HStack(spacing: 12) {
++                    Image(systemName: "desktopcomputer")
++                        .font(.system(size: 22, weight: .semibold))
++                        .foregroundStyle(Mono.text)
++                        .frame(width: 44, height: 44)
++                        .background(Mono.elevated, in: Circle())
++                    VStack(alignment: .leading, spacing: 2) {
++                        Text("Local Files").mono(.titleLarge).foregroundStyle(Mono.text)
++                        Text("Sync from Monochrome Desktop").mono(.bodySmall).foregroundStyle(Mono.muted)
++                    }
++                }
++                Text("On your PC, open Monochrome Desktop → Library → Local Files and look under “Sync with Monochrome for iPhone”. Enter the address and pairing code below on the same Wi-Fi network.")
++                    .mono(.bodyMedium)
++                    .foregroundStyle(Mono.muted)
++                    .fixedSize(horizontal: false, vertical: true)
++                EditorField(label: String(localized: "Desktop address"), text: $address, keyboard: .URL)
++                EditorField(label: String(localized: "Pairing code"), text: $code, keyboard: .URL)
++                if let error = desktop.error {
++                    Text(error)
++                        .mono(.bodySmall)
++                        .foregroundStyle(Mono.error)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++                HStack {
++                    Spacer()
++                    Button {
++                        connect()
++                    } label: {
++                        HStack(spacing: 6) {
++                            if connecting || desktop.loading {
++                                ProgressView().controlSize(.small).tint(Mono.onText)
++                            }
++                            Text(connecting ? String(localized: "Connecting…") : String(localized: "Connect"))
++                                .mono(.labelLarge)
++                        }
++                        .foregroundStyle(Mono.onText)
++                        .padding(.horizontal, 22)
++                        .padding(.vertical, 11)
++                        .background(Mono.text, in: Capsule())
++                    }
++                    .buttonStyle(PressStyle())
++                    .disabled(connecting || desktop.loading)
++                }
++            }
++            .padding(20)
++        }
++    }
++
++    private var connected: some View {
++        let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
++        return ScrollView {
++            LazyVStack(alignment: .leading, spacing: 0) {
++                HStack(spacing: 12) {
++                    VStack(alignment: .leading, spacing: 2) {
++                        Text(desktop.name.isEmpty ? String(localized: "Monochrome Desktop") : desktop.name)
++                            .mono(.titleLarge)
++                            .foregroundStyle(Mono.text)
++                        Text("\(desktop.albums.count) albums • \(desktop.tracks.count) songs • \(formatDuration(totalMs))")
++                            .mono(.bodySmall)
++                            .foregroundStyle(Mono.muted)
++                    }
++                    Spacer(minLength: 8)
++                    if desktop.loading {
++                        ProgressView().controlSize(.small).tint(Mono.muted)
++                    }
++                    Button {
++                        Task { await desktop.refresh() }
++                    } label: {
++                        Image(systemName: "arrow.clockwise")
++                            .font(.system(size: 16, weight: .semibold))
++                            .foregroundStyle(Mono.text)
++                            .frame(width: 38, height: 38)
++                            .background(Mono.elevated, in: Circle())
++                    }
++                    .buttonStyle(PressStyle())
++                    .accessibilityLabel("Refresh local files")
++                    Button {
++                        desktop.disconnect()
++                    } label: {
++                        Image(systemName: "xmark")
++                            .font(.system(size: 14, weight: .semibold))
++                            .foregroundStyle(Mono.muted)
++                            .frame(width: 38, height: 38)
++                            .background(Mono.elevated, in: Circle())
++                    }
++                    .buttonStyle(PressStyle())
++                    .accessibilityLabel("Disconnect desktop")
++                }
++                .padding(.horizontal, 20)
++                .padding(.top, 16)
++                .padding(.bottom, 8)
++
++                if let error = desktop.error {
++                    Text(error)
++                        .mono(.bodySmall)
++                        .foregroundStyle(Mono.error)
++                        .padding(.horizontal, 20)
++                        .padding(.bottom, 8)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++
++                if desktop.tracks.isEmpty {
++                    if desktop.loading {
++                        LoadingState()
++                    } else {
++                        MessageState(
++                            icon: "desktopcomputer",
++                            title: String(localized: "No local files yet"),
++                            message: String(localized: "Tap refresh to sync your shared folder from Monochrome Desktop.")
++                        )
++                        .padding(.top, 24)
++                    }
++                } else {
++                    HStack(spacing: 10) {
++                        Text("\(desktop.tracks.count) songs")
++                            .mono(.bodyMedium)
++                            .foregroundStyle(Mono.muted)
++                            .frame(maxWidth: .infinity, alignment: .leading)
++                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
++                            player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
++                        }
++                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
++                            player.play(desktop.tracks, from: String(localized: "Local Files"))
++                        }
++                    }
++                    .padding(.horizontal, 20)
++                    .padding(.top, 12)
++                    .padding(.bottom, 8)
++
++                    if !desktop.albums.isEmpty {
++                        SectionHeader(title: String(localized: "Albums"))
++                        AdaptiveCardGrid(minWidth: 150) { width in
++                            ForEach(desktop.albums) { album in
++                                Button {
++                                    selectedAlbum = album
++                                } label: {
++                                    MediaCard(artwork: album.cover, title: album.title, subtitle: album.artistLine, width: width)
++                                }
++                                .buttonStyle(PressStyle())
++                            }
++                        }
++                    }
++
++                    SectionHeader(title: String(localized: "Songs"))
++                    ForEach(Array(desktop.tracks.enumerated()), id: \.element.id) { index, track in
++                        DesktopTrackRow(track: track, index: nil) {
++                            player.play(desktop.tracks, start: index, from: String(localized: "Local Files"))
++                        }
++                    }
++                }
++                Color.clear.frame(height: 8)
++            }
++        }
++        .refreshable { await desktop.refresh() }
++        .sheet(item: $selectedAlbum) { album in
++            DesktopAlbumSheet(album: album, tracks: desktop.albumTracks[album.id] ?? [])
++        }
++    }
++
++    @MainActor
++    private func connect() {
++        guard !connecting else { return }
++        connecting = true
++        Task {
++            _ = await desktop.connect(address: address, code: code)
++            connecting = false
++        }
++    }
++}
++
++private struct DesktopTrackRow: View {
++    let track: Track
++    let index: Int?
++    let onTap: () -> Void
++    @Environment(PlayerEngine.self) private var player
++    @Environment(\.accent) private var accent
++
++    var body: some View {
++        let current = player.currentTrack?.id == track.id
++        HStack(spacing: 12) {
++            if let index {
++                ZStack {
++                    if current {
++                        EqualizerBars(playing: player.isPlaying, color: accent)
++                    } else {
++                        Text(verbatim: "\(index)")
++                            .mono(.bodyMedium)
++                            .foregroundStyle(Mono.muted)
++                            .monospacedDigit()
++                    }
++                }
++                .frame(width: 24)
++            } else {
++                Artwork(url: track.cover, radius: 4, pixels: 144)
++                    .frame(width: 48, height: 48)
++            }
++            VStack(alignment: .leading, spacing: 3) {
++                Text(track.title)
++                    .mono(.titleMedium)
++                    .foregroundStyle(current ? accent : Mono.text)
++                    .lineLimit(1)
++                Text(track.artistLine)
++                    .mono(.bodySmall)
++                    .foregroundStyle(Mono.muted)
++                    .lineLimit(1)
++            }
++            Spacer(minLength: 8)
++            Text(formatDuration(track.durationMs))
++                .mono(.bodySmall)
++                .foregroundStyle(Mono.muted)
++                .monospacedDigit()
++        }
++        .padding(.horizontal, 20)
++        .padding(.vertical, ThemeLook.space(7))
++        .contentShape(Rectangle())
++        .onTapGesture { onTap() }
++    }
++}
++
++private struct DesktopAlbumSheet: View {
++    let album: Album
++    let tracks: [Track]
++    @Environment(PlayerEngine.self) private var player
++    @Environment(\.dismiss) private var dismiss
++
++    var body: some View {
++        NavigationStack {
++            ScrollView {
++                VStack(alignment: .leading, spacing: 0) {
++                    HStack(alignment: .bottom, spacing: 16) {
++                        Artwork(url: album.cover, radius: 8, pixels: 320)
++                            .frame(width: 128, height: 128)
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text(album.title)
++                                .mono(.titleLarge)
++                                .foregroundStyle(Mono.text)
++                                .lineLimit(3)
++                            Text(album.artistLine)
++                                .mono(.bodyMedium)
++                                .foregroundStyle(Mono.muted)
++                            Text("\(tracks.count) songs")
++                                .mono(.bodySmall)
++                                .foregroundStyle(Mono.muted)
++                        }
++                        Spacer(minLength: 0)
++                    }
++                    .padding(20)
++                    HStack(spacing: 10) {
++                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
++                            player.play(tracks, from: album.title)
++                        }
++                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
++                            player.play(tracks, shuffle: true, from: album.title)
++                        }
++                        Spacer(minLength: 0)
++                    }
++                    .padding(.horizontal, 20)
++                    .padding(.bottom, 12)
++                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
++                        DesktopTrackRow(track: track, index: track.trackNumber ?? index + 1) {
++                            player.play(tracks, start: index, from: album.title)
++                        }
++                    }
++                    Color.clear.frame(height: 12)
++                }
++            }
++            .background(Mono.black)
++            .navigationTitle(album.title)
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar {
++                ToolbarItem(placement: .cancellationAction) {
++                    Button {
++                        dismiss()
++                    } label: {
++                        Image(systemName: "xmark").foregroundStyle(Mono.text)
++                    }
++                }
++                .solidWithoutGlass()
++            }
++            .sheetBarBackground()
++        }
++        .presentationDetents([.large])
++        .sheetChrome()
++    }
++}
+diff --git a/ios/Monochrome/UI/Screens/LibraryScreen.swift b/ios/Monochrome/UI/Screens/LibraryScreen.swift
+index edef15d..a71e1a3 100644
+--- a/ios/Monochrome/UI/Screens/LibraryScreen.swift
++++ b/ios/Monochrome/UI/Screens/LibraryScreen.swift
+@@ -28,6 +28,7 @@ struct LibraryScreen: View {
+                 ArtistsPage().tag(2)
+                 PlaylistsPage().tag(3)
+                 DownloadsPage().trackSelectable("downloads").tag(4)
++                DesktopLibraryPage().tag(5)
+             }
+             .tabViewStyle(.page(indexDisplayMode: .never))
+         }
+@@ -36,7 +37,7 @@ struct LibraryScreen: View {
+     }
+ 
+     private var libraryTabs: [LocalizedStringKey] {
+-        ["Liked Tracks", "Albums", "Artists", "Playlists and Mixes", "Downloads"]
++        ["Liked Tracks", "Albums", "Artists", "Playlists and Mixes", "Downloads", "Local Files"]
+     }
+ 
+     private var tabRow: some View {
+diff --git a/ios/project.yml b/ios/project.yml
+index 93b60e1..180d16f 100644
+--- a/ios/project.yml
++++ b/ios/project.yml
+@@ -50,7 +50,10 @@ targets:
+         UIApplicationSceneManifest:
+           UIApplicationSupportsMultipleScenes: false
+         ITSAppUsesNonExemptEncryption: false
+-        NSLocalNetworkUsageDescription: Monochrome looks for Chromecasts on your Wi-Fi so you can play music on them.
++        NSAppTransportSecurity:
++          NSAllowsArbitraryLoads: true
++          NSAllowsLocalNetworking: true
++        NSLocalNetworkUsageDescription: Monochrome uses your local network to find Chromecasts and sync local files from Monochrome Desktop.
+         NSBonjourServices: [_googlecast._tcp]
+         LSApplicationQueriesSchemes: [altstore, sidestore, feather]
+         CFBundleURLTypes:
+-- 
+2.42.0.windows.2
+

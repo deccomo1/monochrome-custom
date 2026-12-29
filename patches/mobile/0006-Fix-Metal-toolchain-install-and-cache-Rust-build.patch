@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Mon, 28 Dec 2026 16:29:56 +1100
+Subject: [PATCH 06/15] Fix Metal toolchain install and cache Rust build
+
+---
+ .github/workflows/build-ios-ipa.yml | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/.github/workflows/build-ios-ipa.yml b/.github/workflows/build-ios-ipa.yml
+index 7ab2392..e961509 100644
+--- a/.github/workflows/build-ios-ipa.yml
++++ b/.github/workflows/build-ios-ipa.yml
+@@ -19,9 +19,15 @@ jobs:
+           toolchain: 1.100.1
+           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+ 
+-      - uses: Swatinem/rust-cache@v2
++      - name: Restore Rust build cache
++        id: rust-cache
++        uses: actions/cache/restore@v4
+         with:
+-          workspaces: core
++          path: |
++            core/target
++            ~/.cargo/registry
++            ~/.cargo/git
++          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+ 
+       - name: Install XcodeGen
+         run: |
+@@ -54,7 +60,9 @@ jobs:
+             -output "$PKG/MonoCoreFFI.xcframework"
+ 
+       - name: Install Metal toolchain
+-        run: sudo xcodebuild -downloadComponent MetalToolchain
++        run: |
++          xcodebuild -downloadComponent MetalToolchain
++          xcrun metal --version
+ 
+       - name: Archive
+         working-directory: ios
+@@ -80,3 +88,13 @@ jobs:
+           name: ios-ipa
+           path: dist/*.ipa
+           if-no-files-found: error
++
++      - name: Save Rust build cache
++        if: always() && steps.rust-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: |
++            core/target
++            ~/.cargo/registry
++            ~/.cargo/git
++          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+-- 
+2.42.0.windows.2
+
