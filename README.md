@@ -76,7 +76,7 @@ Installed paths:
 
 ## 4. Everyday commands (no AI needed)
 
-From `C:\Users\woori\OneDrive\Documents\monochrome-custom`:
+From `C:\Users\woori\OneDrive\Documents\monochrome-custom` (or double-click `status.cmd`, `build-desktop.cmd`, `build-ios.cmd` in that folder if you prefer not to type commands):
 
 ```powershell
 # 1. Check installed exe, repos, sync server, latest IPA and upstream commits
@@ -129,7 +129,7 @@ The official desktop app checks `https://github.com/monochrome-music/desktop-app
    cd C:\Users\woori\OneDrive\Documents\monochromeDESKTOP
    git status                      # commit any local work first
    git fetch origin
-   git rebase origin/main          # replays custom commits 5ac7d03..40166cf onto new upstream
+   git rebase origin/main          # replays custom commits 5ac7d03..fdbbcf7 onto new upstream
    # resolve conflicts (key custom files listed below), then:
    pwsh -File C:\Users\woori\OneDrive\Documents\monochrome-custom\scripts\build-desktop.ps1
    git push custom main

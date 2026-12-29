@@ -1,12 +1,14 @@
 diff --git a/LOCAL_SYNC.md b/LOCAL_SYNC.md
 new file mode 100644
-index 0000000..9c2f3af
+index 0000000..1ad63b9
 --- /dev/null
 +++ b/LOCAL_SYNC.md
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,60 @@
 +# Local Files Sync (Desktop ΓåÆ iPhone)
 +
 +The desktop app shares a music folder over the local network so the Monochrome iOS app can show albums and songs and stream them.
++
++> **Upkeep, rebuilding, and recovering after official Monochrome updates:** see the standalone toolkit at `C:\Users\woori\OneDrive\Documents\monochrome-custom\README.md` (backed up at https://github.com/deccomo1/monochrome-custom). It contains `scripts\status.ps1`, `scripts\build-desktop.ps1`, `scripts\build-ios.ps1`, reference patches, and `AI-HANDOFF.md` ΓÇö a copy-paste prompt for any free AI (e.g. Claude free) that works without an OpenCode subscription. This desktop source is backed up at https://github.com/deccomo1/monochrome-desktop-custom (`main`).
 +
 +## Desktop side
 +

@@ -4,7 +4,7 @@ Reference patches for re-applying the custom changes on a clean upstream checkou
 
 | Folder | Base commit | Base branch | Custom HEAD at 2026-12-29 | Backup source |
 |---|---|---|---|---|
-| `desktop-outer/` | `c54104e` | `monochrome-music/desktop-app` `main` | `40166cf` (11 commits) | `deccomo1/monochrome-desktop-custom` `main` |
+| `desktop-outer/` | `c54104e` | `monochrome-music/desktop-app` `main` | `fdbbcf7` (12 commits) | `deccomo1/monochrome-desktop-custom` `main` |
 | `web-v2/` | `48f4969` (last pre-custom commit in fork v2) | `monochrome-music/monochrome` `v2` | `57ad15c` (5 commits) | `deccomo1/monochrome` `v2` |
 | `mobile/` | `c3142bc` | `monochrome-music/mobile` `main` | `5d2fe80` (15 commits) | `deccomo1/mobile` `desktop-local-sync` |
 

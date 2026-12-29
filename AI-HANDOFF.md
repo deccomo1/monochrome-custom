@@ -26,7 +26,7 @@ You are helping me maintain a customized build of **Monochrome** (a music app) o
 - Installed desktop exe: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`; version 2.0.87; official backup exe at `…\monochromeDESKTOP\src-tauri\target\monochromedesktop-2.0.87-official-backup.exe`.
 - Desktop LAN sync config: `%APPDATA%\com.monochrome-music.monochrome\local_sync.json`; server on port 48321 (or 48322–48360); shared folder is `C:\Users\woori\Music`.
 - iPhone IPA build: workflow uses `macos-26-intel`, XcodeGen from release zip, `xcodebuild -downloadComponent MetalToolchain`, device-only Rust core build with `--config profile.release.lto=false`, `codegen-units=16`, `opt-level=2`, cache key hashes `core/Cargo.lock`, `core/Cargo.toml`, `core/src/**/*.rs`. Takes ~10–20 min. App version `1.0.1`, build = CI run number, bundle ID `st.monochrome.ios`.
-- Current state (2026-12-29): desktop outer HEAD `40166cf` (11 custom commits on base `c54104e`), web v2 HEAD `57ad15c` (5 custom commits on base `48f4969`), mobile `desktop-local-sync` HEAD `5d2fe80` (15 custom commits on base `c3142bc`), IPA version `1.0.1 (4)`.
+- Current state (2026-12-29): desktop outer HEAD `fdbbcf7` (12 custom commits on base `c54104e`), web v2 HEAD `57ad15c` (5 custom commits on base `48f4969`), mobile `desktop-local-sync` HEAD `5d2fe80` (15 custom commits on base `c3142bc`), IPA version `1.0.1` (build = CI run number on mobile-build).
 
 ## What is custom (do not lose these)
 

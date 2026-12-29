@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Tue, 29 Dec 2026 13:22:50 +1100
+Subject: [PATCH 12/12] Point to monochrome-custom upkeep toolkit and source
+ backup
+
+---
+ LOCAL_SYNC.md | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/LOCAL_SYNC.md b/LOCAL_SYNC.md
+index 9c2f3af..1ad63b9 100644
+--- a/LOCAL_SYNC.md
++++ b/LOCAL_SYNC.md
+@@ -2,6 +2,8 @@
+ 
+ The desktop app shares a music folder over the local network so the Monochrome iOS app can show albums and songs and stream them.
+ 
++> **Upkeep, rebuilding, and recovering after official Monochrome updates:** see the standalone toolkit at `C:\Users\woori\OneDrive\Documents\monochrome-custom\README.md` (backed up at https://github.com/deccomo1/monochrome-custom). It contains `scripts\status.ps1`, `scripts\build-desktop.ps1`, `scripts\build-ios.ps1`, reference patches, and `AI-HANDOFF.md` — a copy-paste prompt for any free AI (e.g. Claude free) that works without an OpenCode subscription. This desktop source is backed up at https://github.com/deccomo1/monochrome-desktop-custom (`main`).
++
+ ## Desktop side
+ 
+ - `src-tauri/src/local_sync.rs` adds a small HTTP server on port `48321` (falls back to the next free port up to `48360`) and a native folder picker (`rfd`). It scans the chosen folder with `lofty` for tags, durations and embedded cover art, groups tracks into albums (`desktop-*` / `desktop-album-*` ids), and persists `{folder, token}` to `local_sync.json` in the app config directory.
+-- 
+2.42.0.windows.2
+
