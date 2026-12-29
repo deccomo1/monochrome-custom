@@ -20,6 +20,7 @@ Everything here is plain **PowerShell + Git + GitHub**. No OpenCode-specific too
   - Local files in desktop playlists + CSV import search over local files.
   - Phone sync panel (`DesktopSyncPanel.tsx`, engine `desktop/localSync.ts`).
   - Streaming stall recovery (faster mid-play retry).
+  - Per-song **Audio Source → Downloaded** option plays the offline-downloaded copy even when online (stored as `offline` in per-track source choices; Automatic also uses the saved copy when available).
 - **Build tweak**: `src-tauri/tauri.conf.json` runs `cd web && npm run build:tauri` instead of `bun` (bun isn't available here).
 
 ### iPhone app (`monochromeMOBILE`, branch `desktop-local-sync`)
@@ -145,7 +146,7 @@ The official desktop app checks `https://github.com/monochrome-music/desktop-app
    git fetch origin
    git remote add upstream https://github.com/monochrome-music/monochrome.git   # only if missing
    git fetch upstream v2
-   git rebase upstream/v2          # replays custom commits 94c137b..57ad15c onto new upstream v2
+   git rebase upstream/v2          # replays custom commits 48f4969..ef273f2 onto new upstream v2
    npm install --no-audit --no-fund  # only needed if package.json/package-lock changed
    git push origin HEAD:v2 --force-with-lease
    # then rebuild desktop with build-desktop.ps1
@@ -183,10 +184,11 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 2. Desktop → Library → Local Files shows address + pairing code and shared folder; phone can connect/refresh.
 3. On iPhone **Local Files**: play, download one album/track, enable airplane mode/offline, confirm local downloads + covers still show.
 4. A desktop-synced playlist with local files lists them, plays the downloaded copy offline, and `… → Add local files…` adds a local track.
-5. If downloads fail on some tracks, check Downloads tab error text (`No stream available (404)` means the streaming service has no source, not a build bug).
-6. Offline scrobbling: with Last.fm connected and enabled, play a downloaded track in airplane mode past the scrobble threshold, confirm **Settings → Scrobbling** shows **Waiting to send**, then reconnect (or foreground the app) and confirm the queue clears and Last.fm shows the track at the original play time.
-7. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
-8. Regenerate patches (§7) and update `STATE.md`.
+5. Desktop **Download for offline** a track, then track menu → **Audio Source → Downloaded** plays the local copy while online (switching back to Automatic/Source 1–3 returns to streaming).
+6. If downloads fail on some tracks, check Downloads tab error text (`No stream available (404)` means the streaming service has no source, not a build bug).
+7. Offline scrobbling: with Last.fm connected and enabled, play a downloaded track in airplane mode past the scrobble threshold, confirm **Settings → Scrobbling** shows **Waiting to send**, then reconnect (or foreground the app) and confirm the queue clears and Last.fm shows the track at the original play time.
+8. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
+9. Regenerate patches (§7) and update `STATE.md`.
 
 ---
 
@@ -195,6 +197,7 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 | Symptom | Check / fix |
 |---|---|
 | Desktop build: `Unable to find libclang` / bindgen error | Confirm `C:\Users\woori\AppData\Roaming\Python\Python310\site-packages\clang\native\libclang.dll` exists; otherwise install LLVM/clang and set `LIBCLANG_PATH` to its `bin` folder. |
+| Desktop build fails reading Tauri permissions from an old folder path (after moving the repo) | Stale `src-tauri\target` build output references the old absolute path. Run `cargo clean` in `monochromeDESKTOP\src-tauri`, then run `scripts\build-desktop.ps1` again. |
 | `npx tauri` not found / frontend build fails | Run `npm install` in `monochromeDESKTOP`; run `npm install` in `monochromeDESKTOP\web`. The Tauri config runs `cd web && npm run build:tauri`. |
 | Sync server not reachable on 48321 (phone can't connect) | Desktop app must be running (tray ok). Check firewall rule allowing `monochromedesktop.exe` on Private network; check `%APPDATA%\com.monochrome-music.monochrome\local_sync.json`; try Rescan in Library → Local Files; port may fall back to 48322–48360 if 48321 is busy (panel shows actual address). |
 | Phone says cannot reach desktop / pairing code incorrect | Same Wi-Fi/LAN, address `http://<LAN-IP>:48321`, pairing code from desktop panel (case-insensitive; script/panel shows it). Keep desktop awake/connected; corporate/guest Wi-Fi may block LAN. |

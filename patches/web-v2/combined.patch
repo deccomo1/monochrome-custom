@@ -250,6 +250,135 @@ index 4469a22..53018c8 100644
          if (response.status === 401) return 'rejected';
          if (response.status === 429) return 'limited';
          return null;
+diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
+index 498dea6..b4fb8e7 100644
+--- a/src/engine/api/source-choice.test.ts
++++ b/src/engine/api/source-choice.test.ts
+@@ -7,7 +7,9 @@ import type { Track } from '@/engine/types';
+ import { prepareListen } from './listen';
+ import { playUrl } from './listen-source';
+ import {
++    activeChoice,
+     activeSource,
++    chosenChoice,
+     chosenSource,
+     isCurrentSource,
+     noteServed,
+@@ -82,6 +84,20 @@ describe('source choice', () => {
+         expect(localStorage.getItem('song-sources')).not.toContain(track.id);
+     });
+ 
++    test('remembers the downloaded copy as a per-song choice without sending it as a stream source', () => {
++        setChosenSource(track.id, 'offline');
++        expect(chosenChoice(track.id)).toBe('offline');
++        expect(chosenSource(track.id)).toBeNull();
++        expect(activeChoice(track.id)).toBe('offline');
++        expect(activeSource(track.id)).toBeNull();
++        expect(JSON.parse(localStorage.getItem('song-sources') ?? '{}')).toMatchObject({ [track.id]: 'offline' });
++        expect(isCurrentSource(track.id, 'auto')).toBe(false);
++        expect(isCurrentSource(track.id, 'newapi')).toBe(false);
++        expect(isCurrentSource(track.id, null)).toBe(true);
++        setChosenSource(track.id, null);
++        expect(chosenChoice(track.id)).toBeNull();
++    });
++
+     test('goes into the play request together with the failed id', () => {
+         const url = new URL(playUrl('1', 'LOSSLESS', 'r1', 'fallback2'));
+         expect(url.searchParams.get('only')).toBe('fallback2');
+diff --git a/src/engine/api/source-choice.ts b/src/engine/api/source-choice.ts
+index eae2f4f..2cc0c2e 100644
+--- a/src/engine/api/source-choice.ts
++++ b/src/engine/api/source-choice.ts
+@@ -5,6 +5,7 @@ import { NoSourceError } from './errors';
+ export const SOURCE_KEYS = ['newapi', 'fallback', 'fallback2'] as const;
+ 
+ export type SourceKey = (typeof SOURCE_KEYS)[number];
++export type SourceChoice = SourceKey | 'offline';
+ export type StreamSource = SourceKey | 'auto';
+ 
+ type SongRef = { id: Id; title: string };
+@@ -20,16 +21,17 @@ const suspended = new Map<Id, number>();
+ const served = new Map<string, string>();
+ 
+ const isSource = (value: unknown): value is SourceKey => SOURCE_KEYS.some((key) => key === value);
++const isChoice = (value: unknown): value is SourceChoice => value === 'offline' || isSource(value);
+ 
+-const load = (): Map<Id, SourceKey> => {
++const load = (): Map<Id, SourceChoice> => {
+     const stored = readJson<unknown>(KEY, null);
+     if (!stored || typeof stored !== 'object') return new Map();
+-    return new Map(Object.entries(stored).filter((entry): entry is [Id, SourceKey] => isSource(entry[1])));
++    return new Map(Object.entries(stored).filter((entry): entry is [Id, SourceChoice] => isChoice(entry[1])));
+ };
+ 
+-let choices: Map<Id, SourceKey> | null = null;
++let choices: Map<Id, SourceChoice> | null = null;
+ 
+-const all = (): Map<Id, SourceKey> => (choices ??= load());
++const all = (): Map<Id, SourceChoice> => (choices ??= load());
+ 
+ const emit = (): void => listeners.forEach((listener) => listener());
+ 
+@@ -43,18 +45,28 @@ export const onSourceFallback = (listener: FallbackListener): (() => void) => {
+     return () => fallbackListeners.delete(listener);
+ };
+ 
+-export const chosenSource = (id: Id): SourceKey | null => all().get(id) ?? null;
++export const chosenChoice = (id: Id): SourceChoice | null => all().get(id) ?? null;
+ 
+-export const activeSource = (id: Id): SourceKey | null => {
++export const chosenSource = (id: Id): SourceKey | null => {
++    const choice = chosenChoice(id);
++    return choice && choice !== 'offline' ? choice : null;
++};
++
++export const activeChoice = (id: Id): SourceChoice | null => {
+     const until = suspended.get(id);
+     if (until !== undefined) {
+         if (Date.now() < until) return null;
+         suspended.delete(id);
+     }
+-    return chosenSource(id);
++    return chosenChoice(id);
+ };
+ 
+-export const setChosenSource = (id: Id, source: SourceKey | null): void => {
++export const activeSource = (id: Id): SourceKey | null => {
++    const choice = activeChoice(id);
++    return choice && choice !== 'offline' ? choice : null;
++};
++
++export const setChosenSource = (id: Id, source: SourceChoice | null): void => {
+     const map = all();
+     suspended.delete(id);
+     map.delete(id);
+@@ -73,7 +85,7 @@ export const setChosenSource = (id: Id, source: SourceKey | null): void => {
+ };
+ 
+ export const suspendSource = (song: SongRef, source: SourceKey): void => {
+-    if (activeSource(song.id) !== source) return;
++    if (activeChoice(song.id) !== source) return;
+     suspended.set(song.id, Date.now() + SUSPEND_MS);
+     fallbackListeners.forEach((listener) => listener(song, source));
+     emit();
+@@ -82,10 +94,14 @@ export const suspendSource = (song: SongRef, source: SourceKey): void => {
+ export const isRateLimit = (error: unknown): boolean =>
+     error instanceof NoSourceError && error.message === 'Play failed: 429';
+ 
+-export const isCurrentSource = (id: Id, source: StreamSource | null): boolean =>
+-    source === null || source === (activeSource(id) ?? 'auto');
++export const isCurrentSource = (id: Id, source: StreamSource | null): boolean => {
++    if (source === null) return true;
++    const choice = activeChoice(id);
++    if (choice === 'offline') return false;
++    return source === (choice ?? 'auto');
++};
+ 
+-export const sourceScopedId = (id: Id, source: SourceKey | null): string => (source ? `${id}@${source}` : id);
++export const sourceScopedId = (id: Id, source: SourceChoice | null): string => (source ? `${id}@${source}` : id);
+ 
+ export const noteServed = (id: Id, source: StreamSource, label: string): void => {
+     const key = `${id}@${source}`;
 diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
 new file mode 100644
 index 0000000..2511fe8
@@ -1704,9 +1833,15 @@ index 6de1122..777dc67 100644
              core.setLoading(false);
              core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index fe0bfd3..42ac034 100644
+index fe0bfd3..e1c8018 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
+@@ -1,4 +1,4 @@
+-import { activeSource, chosenSource, setChosenSource, type SourceKey } from '@/engine/api/source-choice';
++import { activeChoice, chosenChoice, setChosenSource, type SourceChoice } from '@/engine/api/source-choice';
+ import { AutomixController } from '@/engine/automix/controller';
+ import { audioGraph } from '@/engine/audio/graph';
+ import { isIos, isWebKitGtk } from '@/engine/audio/platform';
 @@ -43,7 +43,7 @@ export class Player {
          const core = this.core;
          core.hooks = {
@@ -1737,6 +1872,18 @@ index fe0bfd3..42ac034 100644
              return;
          }
          this.pause();
+@@ -215,9 +215,9 @@ export class Player {
+         this.core.setMuted(!this.core.active.muted);
+     }
+ 
+-    chooseSource(track: Track, source: SourceKey | null): void {
++    chooseSource(track: Track, source: SourceChoice | null): void {
+         const core = this.core;
+-        if (chosenSource(track.id) === source && activeSource(track.id) === source) return;
++        if (chosenChoice(track.id) === source && activeChoice(track.id) === source) return;
+         setChosenSource(track.id, source);
+         core.preloader.sourceChanged(track.id);
+         if (core.listenRetry?.id === track.id) core.listenRetry = null;
 diff --git a/src/engine/playback/recommendations.ts b/src/engine/playback/recommendations.ts
 index afdb3a9..81438e9 100644
 --- a/src/engine/playback/recommendations.ts
@@ -1869,6 +2016,99 @@ index c847036..226e542 100644
          core.active.pause();
          core.setLoading(false);
          const media = core.active.error;
+diff --git a/src/engine/playback/stream.test.ts b/src/engine/playback/stream.test.ts
+new file mode 100644
+index 0000000..e5c9934
+--- /dev/null
++++ b/src/engine/playback/stream.test.ts
+@@ -0,0 +1,87 @@
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
++import type { ListenDescriptor, Track } from '@/engine/types';
++import { setChosenSource } from '@/engine/api/source-choice';
++
++const { offlineStream, prepareListen } = vi.hoisted(() => ({
++    offlineStream: vi.fn(),
++    prepareListen: vi.fn(),
++}));
++
++vi.mock('@/engine/offline/library', () => ({ offlineStream }));
++vi.mock('@/engine/api/listen', () => ({ prepareListen }));
++vi.mock('@/engine/api/direct-audio', () => ({ openAudioUrl: vi.fn(async (url: string) => url) }));
++
++import { resolveStream } from './stream';
++
++const streamed = (name: string): ListenDescriptor =>
++    ({
++        url: `https://stream.test/a/${name}`,
++        sourceUrl: `https://stream.test/a/${name}`,
++        listenId: name,
++        only: null,
++        rid: name,
++        attempt: 0,
++        quality: 'LOW',
++    }) as ListenDescriptor;
++
++let track: Track;
++
++beforeEach(() => {
++    vi.clearAllMocks();
++    track = {
++        kind: 'track',
++        id: '16188145708088931',
++        title: 'Song',
++        version: null,
++        duration: 180,
++        explicit: false,
++        isrc: null,
++        artist: { id: '1', name: 'Artist' },
++        artists: [{ id: '1', name: 'Artist' }],
++        album: null,
++        trackNumber: 1,
++        discNumber: 1,
++        unavailable: false,
++        audioQuality: 'LOSSLESS',
++        recordingId: null,
++        copyrights: [],
++        source: { type: 'catalog' },
++    } as unknown as Track;
++    offlineStream.mockResolvedValue({
++        url: 'blob:offline-copy',
++        quality: 'LOSSLESS',
++        probe: null,
++        source: 'fallback',
++    });
++    prepareListen.mockResolvedValue(streamed('auto'));
++});
++
++afterEach(() => {
++    setChosenSource(track.id, null);
++});
++
++describe('resolveStream with offline downloads', () => {
++    test('plays the downloaded copy when selected even while online and another source is available', async () => {
++        setChosenSource(track.id, 'offline');
++        const info = await resolveStream(track, 'LOSSLESS');
++        expect(info.url).toBe('blob:offline-copy');
++        expect(info.quality).toBe('LOSSLESS');
++        expect(prepareListen).not.toHaveBeenCalled();
++    });
++
++    test('an explicit stream source still streams instead of the downloaded copy', async () => {
++        setChosenSource(track.id, 'newapi');
++        prepareListen.mockResolvedValue({ ...streamed('newapi'), only: 'newapi' });
++        const info = await resolveStream(track, 'LOSSLESS');
++        expect(info.url).toBe('https://stream.test/a/newapi');
++        expect(prepareListen).toHaveBeenCalledWith(track, 'LOSSLESS', expect.anything());
++    });
++
++    test('falls back to streaming if the downloaded copy no longer exists', async () => {
++        offlineStream.mockResolvedValue(null);
++        setChosenSource(track.id, 'offline');
++        const info = await resolveStream(track, 'LOSSLESS');
++        expect(info.url).toBe('https://stream.test/a/auto');
++        expect(prepareListen).toHaveBeenCalledWith(track, 'LOSSLESS', expect.objectContaining({ attempt: 0 }));
++    });
++});
 diff --git a/src/engine/playback/stream.ts b/src/engine/playback/stream.ts
 index 40c1c3b..a069ce5 100644
 --- a/src/engine/playback/stream.ts
@@ -3012,6 +3252,60 @@ index 38bcf87..4787612 100644
              </div>
              <Button size="sm" pill variant="ghost" icon={<X />} onClick={clearSelection}>
                  {t('shared.selection.clear')}
+diff --git a/src/features/shared/SourceMenu.tsx b/src/features/shared/SourceMenu.tsx
+index ff9e2c7..6ffdb14 100644
+--- a/src/features/shared/SourceMenu.tsx
++++ b/src/features/shared/SourceMenu.tsx
+@@ -1,8 +1,10 @@
+ import { AudioLines } from 'lucide-react';
+ import { useTranslation } from 'react-i18next';
+-import { SOURCE_KEYS, type SourceKey } from '@/engine/api/source-choice';
++import { servedLabel } from '@/engine/api/probe';
++import { SOURCE_KEYS, type SourceChoice } from '@/engine/api/source-choice';
+ import { getPlayer } from '@/engine/playback/player';
+ import type { Track } from '@/engine/types';
++import { useOfflineProbe, useOfflineStatus } from '@/stores/offline';
+ import { useSources } from '@/stores/sources';
+ import { MenuItem, MenuSeparator, MenuSubmenu } from '@/ui';
+ 
+@@ -10,10 +12,16 @@ export function SourceMenu({ track }: { track: Track }) {
+     const { t } = useTranslation();
+     const { chosen, served } = useSources();
+     const current = chosen(track.id);
+-    const choose = (source: SourceKey | null) => getPlayer().chooseSource(track, source);
++    const saved = useOfflineStatus(track.id) === 'saved';
++    const offlineProbe = useOfflineProbe(track.id);
++    const choose = (source: SourceChoice | null) => getPlayer().chooseSource(track, source);
+     return (
+         <MenuSubmenu icon={<AudioLines />} label={t('shared.source.label')}>
+-            <MenuItem checked={!current} hint={served(track.id, 'auto')} onSelect={() => choose(null)}>
++            <MenuItem
++                checked={!current || (current === 'offline' && !saved)}
++                hint={served(track.id, 'auto')}
++                onSelect={() => choose(null)}
++            >
+                 {t('shared.source.automatic')}
+             </MenuItem>
+             <MenuSeparator />
+@@ -27,6 +35,18 @@ export function SourceMenu({ track }: { track: Track }) {
+                     {t('shared.source.numbered', { number: SOURCE_KEYS.indexOf(source) + 1 })}
+                 </MenuItem>
+             ))}
++            {saved && (
++                <>
++                    <MenuSeparator />
++                    <MenuItem
++                        checked={current === 'offline'}
++                        hint={offlineProbe ? servedLabel(offlineProbe) : null}
++                        onSelect={() => choose('offline')}
++                    >
++                        {t('shared.offline.downloaded')}
++                    </MenuItem>
++                </>
++            )}
+         </MenuSubmenu>
+     );
+ }
 diff --git a/src/features/shared/TrackMenu.tsx b/src/features/shared/TrackMenu.tsx
 index 3f69520..75e849a 100644
 --- a/src/features/shared/TrackMenu.tsx
@@ -3303,3 +3597,24 @@ index 2218d96..a5d7491 100644
 +        }
      }
  }
+diff --git a/src/stores/sources.ts b/src/stores/sources.ts
+index 0d68c53..879ae9f 100644
+--- a/src/stores/sources.ts
++++ b/src/stores/sources.ts
+@@ -1,13 +1,13 @@
+ import { create } from 'zustand';
+-import { chosenSource, servedBySource, subscribeSources } from '@/engine/api/source-choice';
++import { chosenChoice, servedBySource, subscribeSources } from '@/engine/api/source-choice';
+ 
+ interface Sources {
+-    chosen: typeof chosenSource;
++    chosen: typeof chosenChoice;
+     served: typeof servedBySource;
+ }
+ 
+ const lookups = (): Sources => ({
+-    chosen: (id) => chosenSource(id),
++    chosen: (id) => chosenChoice(id),
+     served: (id, source) => servedBySource(id, source),
+ });
+ 

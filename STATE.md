@@ -2,9 +2,9 @@
 
 Run `pwsh -File .\scripts\status.ps1` for live values (this file is static).
 
-- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.87 (custom exe from desktop HEAD `fdbbcf7`).
+- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.87 (custom exe from desktop HEAD `fdbbcf7` + web v2 `ef273f2`, rebuilt/installed after `cargo clean` for the repo move).
 - Desktop outer repo: `main` @ `fdbbcf7`, 12 custom commits over upstream base `c54104e`; backup `deccomo1/monochrome-desktop-custom` `main`.
-- Desktop web v2 repo: `v2` @ `57ad15c`, 5 custom commits over base `48f4969`; fork `deccomo1/monochrome` `v2`.
+- Desktop web v2 repo: `v2` @ `ef273f2`, 6 custom commits over base `48f4969`; fork `deccomo1/monochrome` `v2`.
 - Mobile repo: `desktop-local-sync` @ `de8fa36`, 16 custom commits over base `c3142bc`; fork `deccomo1/mobile` `desktop-local-sync`; build mirror `deccomo1/mobile-build` `desktop-local-sync`.
 - Latest IPA: `C:\Users\woori\Downloads\Monochrome-DesktopLocalSync-unsigned.ipa` - bundle `st.monochrome.ios`, version `1.0.1`, build `6` (build = CI run number on `deccomo1/mobile-build`; produced by the tested `scripts\build-ios.ps1`).
 - Latest mirror build run: `#6` success (run id `52436835483`), https://github.com/deccomo1/mobile-build/actions/runs/52436835483
