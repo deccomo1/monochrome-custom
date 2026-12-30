@@ -15,7 +15,7 @@ Subject: [PATCH 6/6] Let songs play from their downloaded copy even while
  create mode 100644 src/engine/playback/stream.test.ts
 
 diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
-index 498dea6..b4fb8e7 100644
+index 498dea66..b4fb8e7f 100644
 --- a/src/engine/api/source-choice.test.ts
 +++ b/src/engine/api/source-choice.test.ts
 @@ -7,7 +7,9 @@ import type { Track } from '@/engine/types';
@@ -50,7 +50,7 @@ index 498dea6..b4fb8e7 100644
          const url = new URL(playUrl('1', 'LOSSLESS', 'r1', 'fallback2'));
          expect(url.searchParams.get('only')).toBe('fallback2');
 diff --git a/src/engine/api/source-choice.ts b/src/engine/api/source-choice.ts
-index eae2f4f..2cc0c2e 100644
+index eae2f4f4..2cc0c2eb 100644
 --- a/src/engine/api/source-choice.ts
 +++ b/src/engine/api/source-choice.ts
 @@ -5,6 +5,7 @@ import { NoSourceError } from './errors';
@@ -144,7 +144,7 @@ index eae2f4f..2cc0c2e 100644
  export const noteServed = (id: Id, source: StreamSource, label: string): void => {
      const key = `${id}@${source}`;
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index 42ac034..e1c8018 100644
+index 388a7fe6..1af6c87b 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
 @@ -1,4 +1,4 @@
@@ -153,8 +153,8 @@ index 42ac034..e1c8018 100644
  import { AutomixController } from '@/engine/automix/controller';
  import { audioGraph } from '@/engine/audio/graph';
  import { isIos, isWebKitGtk } from '@/engine/audio/platform';
-@@ -215,9 +215,9 @@ export class Player {
-         this.core.setMuted(!this.core.active.muted);
+@@ -233,9 +233,9 @@ export class Player {
+         this.pauseOnMute.sync();
      }
  
 -    chooseSource(track: Track, source: SourceKey | null): void {
@@ -167,7 +167,7 @@ index 42ac034..e1c8018 100644
          if (core.listenRetry?.id === track.id) core.listenRetry = null;
 diff --git a/src/engine/playback/stream.test.ts b/src/engine/playback/stream.test.ts
 new file mode 100644
-index 0000000..e5c9934
+index 00000000..e5c9934d
 --- /dev/null
 +++ b/src/engine/playback/stream.test.ts
 @@ -0,0 +1,87 @@
@@ -259,7 +259,7 @@ index 0000000..e5c9934
 +    });
 +});
 diff --git a/src/features/shared/SourceMenu.tsx b/src/features/shared/SourceMenu.tsx
-index ff9e2c7..6ffdb14 100644
+index ff9e2c76..6ffdb144 100644
 --- a/src/features/shared/SourceMenu.tsx
 +++ b/src/features/shared/SourceMenu.tsx
 @@ -1,8 +1,10 @@
@@ -313,7 +313,7 @@ index ff9e2c7..6ffdb14 100644
      );
  }
 diff --git a/src/stores/sources.ts b/src/stores/sources.ts
-index 0d68c53..879ae9f 100644
+index 0d68c53b..879ae9f5 100644
 --- a/src/stores/sources.ts
 +++ b/src/stores/sources.ts
 @@ -1,13 +1,13 @@

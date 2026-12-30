@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Wed, 30 Dec 2026 14:21:04 +1100
+Subject: [PATCH 13/13] Update Cargo.lock for version 2.0.88
+
+---
+ src-tauri/Cargo.lock | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
+index 37f4a4b..11279d7 100644
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
+@@ -2982,7 +2982,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "monochromedesktop"
+-version = "2.0.87"
++version = "2.0.88"
+ dependencies = [
+  "base64 0.22.1",
+  "chrono",
+-- 
+2.42.0.windows.2
+

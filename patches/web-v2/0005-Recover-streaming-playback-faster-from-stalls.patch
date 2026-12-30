@@ -16,7 +16,7 @@ Subject: [PATCH 5/6] Recover streaming playback faster from stalls
  9 files changed, 307 insertions(+), 59 deletions(-)
 
 diff --git a/src/engine/api/listen-source.test.ts b/src/engine/api/listen-source.test.ts
-index cf3e905..cfa7acd 100644
+index cf3e9055..cfa7acd7 100644
 --- a/src/engine/api/listen-source.test.ts
 +++ b/src/engine/api/listen-source.test.ts
 @@ -1,6 +1,6 @@
@@ -47,7 +47,7 @@ index cf3e905..cfa7acd 100644
  
  describe('fetchListen', () => {
 diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
-index e1a191b..447ddd9 100644
+index e1a191b4..447ddd92 100644
 --- a/src/engine/api/listen-source.ts
 +++ b/src/engine/api/listen-source.ts
 @@ -10,6 +10,7 @@ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from
@@ -127,7 +127,7 @@ index e1a191b..447ddd9 100644
      id: string,
      quality: Quality,
 diff --git a/src/engine/api/probe.ts b/src/engine/api/probe.ts
-index 71c0801..5390f29 100644
+index 71c08019..5390f291 100644
 --- a/src/engine/api/probe.ts
 +++ b/src/engine/api/probe.ts
 @@ -5,6 +5,7 @@ type HeadInfo = Pick<StreamProbe, 'codec' | 'lossless'> &
@@ -161,7 +161,7 @@ index 71c0801..5390f29 100644
      })();
      cache.set(cacheKey, request);
 diff --git a/src/engine/api/session.ts b/src/engine/api/session.ts
-index 4469a22..53018c8 100644
+index 4469a220..53018c86 100644
 --- a/src/engine/api/session.ts
 +++ b/src/engine/api/session.ts
 @@ -9,6 +9,18 @@ const STORAGE_KEY = 'playback-session';
@@ -214,7 +214,7 @@ index 4469a22..53018c8 100644
          if (response.status === 429) return 'limited';
          return null;
 diff --git a/src/engine/playback/failover.test.ts b/src/engine/playback/failover.test.ts
-index 8f6e9c5..583f062 100644
+index 8f6e9c51..583f0623 100644
 --- a/src/engine/playback/failover.test.ts
 +++ b/src/engine/playback/failover.test.ts
 @@ -5,11 +5,21 @@ import {
@@ -301,7 +301,7 @@ index 8f6e9c5..583f062 100644
      test('advances the listen attempt until the maximum', () => {
          expect(nextListenAttempt(0)).toBe(1);
 diff --git a/src/engine/playback/failover.ts b/src/engine/playback/failover.ts
-index 5c1b004..39b27e5 100644
+index 5c1b0041..39b27e5e 100644
 --- a/src/engine/playback/failover.ts
 +++ b/src/engine/playback/failover.ts
 @@ -4,6 +4,13 @@ export const MID_PLAY_WINDOW_MS = 60_000;
@@ -369,7 +369,7 @@ index 5c1b004..39b27e5 100644
      if (failedAttempt === null) return null;
      const attempt = failedAttempt + 1;
 diff --git a/src/engine/playback/listeners.ts b/src/engine/playback/listeners.ts
-index 6de1122..777dc67 100644
+index 6de1122c..777dc67e 100644
 --- a/src/engine/playback/listeners.ts
 +++ b/src/engine/playback/listeners.ts
 @@ -4,7 +4,7 @@ import { addToHistory } from '@/engine/storage/history';
@@ -536,19 +536,19 @@ index 6de1122..777dc67 100644
              core.setLoading(false);
              core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index fe0bfd3..42ac034 100644
+index d13c1c8a..388a7fe6 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
-@@ -43,7 +43,7 @@ export class Player {
+@@ -53,7 +53,7 @@ export class Player {
          const core = this.core;
          core.hooks = {
              playNext: () => this.next(),
 -            recover: () => this.recovery.recoverMidPlay(),
 +            recover: () => this.recovery.recoverLoadFailure(),
              extendQueue: () => void this.extension.extendArtistIfNeeded(),
+             sleepExpired: () => this.pauseOnMute.forget(),
          };
-         const muted = getSetting(SETTINGS.muted);
-@@ -162,9 +162,9 @@ export class Player {
+@@ -178,9 +178,9 @@ export class Player {
      async togglePlay(): Promise<void> {
          const core = this.core;
          const element = core.active;
@@ -560,7 +560,7 @@ index fe0bfd3..42ac034 100644
              core.resumePosition = 0;
              await core.playFromQueue(start);
              return;
-@@ -172,7 +172,7 @@ export class Player {
+@@ -188,7 +188,7 @@ export class Player {
          if (element.paused) {
              if (core.staleStream) return core.playFromQueue(element.currentTime);
              void audioGraph.resume();
@@ -570,7 +570,7 @@ index fe0bfd3..42ac034 100644
          }
          this.pause();
 diff --git a/src/engine/playback/recovery.ts b/src/engine/playback/recovery.ts
-index c847036..226e542 100644
+index c8470368..226e542c 100644
 --- a/src/engine/playback/recovery.ts
 +++ b/src/engine/playback/recovery.ts
 @@ -6,14 +6,30 @@ import {

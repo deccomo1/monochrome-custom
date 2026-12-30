@@ -1,5 +1,5 @@
 diff --git a/package.json b/package.json
-index 44b6c07..2823b6e 100644
+index e49ba092..11846dee 100644
 --- a/package.json
 +++ b/package.json
 @@ -11,7 +11,8 @@
@@ -13,7 +13,7 @@ index 44b6c07..2823b6e 100644
      "dependencies": {
          "@base-ui/react": "^1.9.0",
 diff --git a/src/app/mounts.tsx b/src/app/mounts.tsx
-index b595eb0..e33370c 100644
+index b595eb07..e33370cd 100644
 --- a/src/app/mounts.tsx
 +++ b/src/app/mounts.tsx
 @@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
@@ -33,7 +33,7 @@ index b595eb0..e33370c 100644
          ];
          void useAuth.getState().refresh();
 diff --git a/src/app/routes.tsx b/src/app/routes.tsx
-index e7e67c0..bb806e3 100644
+index e7e67c0b..bb806e31 100644
 --- a/src/app/routes.tsx
 +++ b/src/app/routes.tsx
 @@ -11,6 +11,7 @@ import styles from './routes.module.css';
@@ -53,7 +53,7 @@ index e7e67c0..bb806e3 100644
                          <Route path="/artist/:provider/:id" component={Artist} />
                          <Route path="/playlist/:id" component={Playlist} />
 diff --git a/src/engine/api/listen-source.test.ts b/src/engine/api/listen-source.test.ts
-index cf3e905..cfa7acd 100644
+index cf3e9055..cfa7acd7 100644
 --- a/src/engine/api/listen-source.test.ts
 +++ b/src/engine/api/listen-source.test.ts
 @@ -1,6 +1,6 @@
@@ -84,7 +84,7 @@ index cf3e905..cfa7acd 100644
  
  describe('fetchListen', () => {
 diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
-index e1a191b..447ddd9 100644
+index e1a191b4..447ddd92 100644
 --- a/src/engine/api/listen-source.ts
 +++ b/src/engine/api/listen-source.ts
 @@ -10,6 +10,7 @@ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from
@@ -164,7 +164,7 @@ index e1a191b..447ddd9 100644
      id: string,
      quality: Quality,
 diff --git a/src/engine/api/probe.ts b/src/engine/api/probe.ts
-index 71c0801..5390f29 100644
+index 71c08019..5390f291 100644
 --- a/src/engine/api/probe.ts
 +++ b/src/engine/api/probe.ts
 @@ -5,6 +5,7 @@ type HeadInfo = Pick<StreamProbe, 'codec' | 'lossless'> &
@@ -198,7 +198,7 @@ index 71c0801..5390f29 100644
      })();
      cache.set(cacheKey, request);
 diff --git a/src/engine/api/session.ts b/src/engine/api/session.ts
-index 4469a22..53018c8 100644
+index 4469a220..53018c86 100644
 --- a/src/engine/api/session.ts
 +++ b/src/engine/api/session.ts
 @@ -9,6 +9,18 @@ const STORAGE_KEY = 'playback-session';
@@ -251,7 +251,7 @@ index 4469a22..53018c8 100644
          if (response.status === 429) return 'limited';
          return null;
 diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
-index 498dea6..b4fb8e7 100644
+index 498dea66..b4fb8e7f 100644
 --- a/src/engine/api/source-choice.test.ts
 +++ b/src/engine/api/source-choice.test.ts
 @@ -7,7 +7,9 @@ import type { Track } from '@/engine/types';
@@ -286,7 +286,7 @@ index 498dea6..b4fb8e7 100644
          const url = new URL(playUrl('1', 'LOSSLESS', 'r1', 'fallback2'));
          expect(url.searchParams.get('only')).toBe('fallback2');
 diff --git a/src/engine/api/source-choice.ts b/src/engine/api/source-choice.ts
-index eae2f4f..2cc0c2e 100644
+index eae2f4f4..2cc0c2eb 100644
 --- a/src/engine/api/source-choice.ts
 +++ b/src/engine/api/source-choice.ts
 @@ -5,6 +5,7 @@ import { NoSourceError } from './errors';
@@ -381,7 +381,7 @@ index eae2f4f..2cc0c2e 100644
      const key = `${id}@${source}`;
 diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
 new file mode 100644
-index 0000000..2511fe8
+index 00000000..2511fe8e
 --- /dev/null
 +++ b/src/engine/desktop/localSync.ts
 @@ -0,0 +1,31 @@
@@ -417,19 +417,27 @@ index 0000000..2511fe8
 +export const localSyncRescan = (): Promise<LocalSyncStatus | null> => call('local_sync_rescan');
 +export const localSyncClear = (): Promise<LocalSyncStatus | null> => call('local_sync_clear');
 diff --git a/src/engine/import/csv-import.ts b/src/engine/import/csv-import.ts
-index d4cb044..ab64ca2 100644
+index 95fdd719..b16a63d1 100644
 --- a/src/engine/import/csv-import.ts
 +++ b/src/engine/import/csv-import.ts
-@@ -2,7 +2,7 @@ import type { Album, Artist, Track } from '../types';
- import { i18n } from '@/i18n';
+@@ -3,7 +3,15 @@ import { i18n } from '@/i18n';
  import type { MessageKey } from '@/i18n/keys';
+ import { isAbortError } from '@/lib/async';
  import { readCsvDocument, type CsvFormat, type CsvItem } from './csv';
--import { baseTitle, findBestMatch, isIsrcMatch } from './match';
-+import { baseTitle, findBestMatch, findLocalTrackMatch, isIsrcMatch } from './match';
+-import { findBestMatch, findNamedAlbum, isIsrcMatch, isOnAlbum, searchArtists, searchTitle } from './match';
++import {
++    findBestMatch,
++    findLocalTrackMatch,
++    findNamedAlbum,
++    isIsrcMatch,
++    isOnAlbum,
++    searchArtists,
++    searchTitle,
++} from './match';
  import { patientSearch, resolveAll, type Resolved } from './resolve';
  import { catalogImportSearch, type ImportSearch } from './search';
  import type { ImportOptions, MissingItem, ProgressHandler } from './types';
-@@ -33,17 +33,18 @@ type Match = { type: 'track'; item: Track } | { type: 'album'; item: Album } | {
+@@ -34,17 +42,18 @@ type Match = { type: 'track'; item: Track } | { type: 'album'; item: Album } | {
  export type TrackQuery = Pick<CsvItem, 'title' | 'artist' | 'album' | 'isrc' | 'explicit'>;
  
  const findTrack = async (item: TrackQuery, search: ImportSearch, options: CsvOptions): Promise<Track | null> => {
@@ -451,10 +459,10 @@ index d4cb044..ab64ca2 100644
 -            { strictArtistMatch: options.strictArtistMatch, strictAlbumMatch: options.strictAlbumMatch }
 -        );
 +    const match = (candidates: readonly Track[]) => findBestMatch(candidates, query, matchOptions);
-     const exact = match(await search.tracks(`"${item.title}" ${item.artist}`, options.signal));
-     const shorter = baseTitle(item.title);
-     if (exact || shorter === item.title) return exact;
-@@ -77,7 +78,9 @@ const findItem = async (item: CsvItem, search: ImportSearch, options: CsvOptions
+     const shorter = searchTitle(item.title);
+     const artists = searchArtists(item.artist);
+     const searchTitles = async (): Promise<{ hits: Track[]; best: Track | null }> => {
+@@ -111,7 +120,9 @@ const findItem = async (item: CsvItem, search: ImportSearch, options: CsvOptions
  };
  
  const addMatch = (result: CsvImportResult, { favorite, playlistName }: CsvItem, match: Match): void => {
@@ -466,7 +474,7 @@ index d4cb044..ab64ca2 100644
      else if (match.type === 'artist') result.artists.push(match.item);
      else {
 diff --git a/src/engine/import/import.test.ts b/src/engine/import/import.test.ts
-index b5a75f7..c11a09c 100644
+index a764b2ec..9bd7da72 100644
 --- a/src/engine/import/import.test.ts
 +++ b/src/engine/import/import.test.ts
 @@ -7,7 +7,7 @@ import { readCsvDocument } from './csv';
@@ -478,7 +486,7 @@ index b5a75f7..c11a09c 100644
  import { missingTracksCsv, missingTracksFilename, missingTracksText } from './missing';
  import { importPlaylistFile } from './playlist';
  import type { ImportSearch } from './search';
-@@ -88,6 +88,93 @@ describe('matching', () => {
+@@ -122,6 +122,93 @@ describe('matching', () => {
      });
  });
  
@@ -573,10 +581,10 @@ index b5a75f7..c11a09c 100644
      test('maps headers, detects format and item types', () => {
          const doc = readCsvDocument(
 diff --git a/src/engine/import/match.ts b/src/engine/import/match.ts
-index 1f61a86..cc42127 100644
+index 3229e7bd..a56a544d 100644
 --- a/src/engine/import/match.ts
 +++ b/src/engine/import/match.ts
-@@ -114,3 +114,45 @@ export const findBestMatch = (
+@@ -180,3 +180,45 @@ export const findBestMatch = (
      }
      return best && best.score >= MIN_SCORE ? best.track : null;
  };
@@ -623,7 +631,7 @@ index 1f61a86..cc42127 100644
 +    return preferExplicit(eligible, query.explicit)[0] ?? null;
 +};
 diff --git a/src/engine/import/types.ts b/src/engine/import/types.ts
-index 7c87875..54140e9 100644
+index 7c87875b..54140e97 100644
 --- a/src/engine/import/types.ts
 +++ b/src/engine/import/types.ts
 @@ -1,3 +1,5 @@
@@ -641,7 +649,7 @@ index 7c87875..54140e9 100644
  }
 diff --git a/src/engine/local/albums.test.ts b/src/engine/local/albums.test.ts
 new file mode 100644
-index 0000000..826f9f7
+index 00000000..826f9f72
 --- /dev/null
 +++ b/src/engine/local/albums.test.ts
 @@ -0,0 +1,166 @@
@@ -813,7 +821,7 @@ index 0000000..826f9f7
 +});
 diff --git a/src/engine/local/albums.ts b/src/engine/local/albums.ts
 new file mode 100644
-index 0000000..d19cc63
+index 00000000..d19cc637
 --- /dev/null
 +++ b/src/engine/local/albums.ts
 @@ -0,0 +1,143 @@
@@ -962,7 +970,7 @@ index 0000000..d19cc63
 +export const localAlbumPath = (id: string): string => `/local-album/${encodeURIComponent(id)}`;
 diff --git a/src/engine/local/hydrate.test.ts b/src/engine/local/hydrate.test.ts
 new file mode 100644
-index 0000000..27a5c95
+index 00000000..27a5c954
 --- /dev/null
 +++ b/src/engine/local/hydrate.test.ts
 @@ -0,0 +1,205 @@
@@ -1173,7 +1181,7 @@ index 0000000..27a5c95
 +});
 diff --git a/src/engine/local/hydrate.ts b/src/engine/local/hydrate.ts
 new file mode 100644
-index 0000000..22d956b
+index 00000000..22d956b5
 --- /dev/null
 +++ b/src/engine/local/hydrate.ts
 @@ -0,0 +1,80 @@
@@ -1258,7 +1266,7 @@ index 0000000..22d956b
 +    return changed ? { ...snapshot, queue, shuffled } : null;
 +};
 diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
-index 9a3081c..3ebf07d 100644
+index 9a3081cd..3ebf07d7 100644
 --- a/src/engine/local/library.ts
 +++ b/src/engine/local/library.ts
 @@ -38,13 +38,27 @@ const scan = async (directory: FileSystemDirectoryHandle) => {
@@ -1327,7 +1335,7 @@ index 9a3081c..3ebf07d 100644
  };
 diff --git a/src/engine/local/playlists.ts b/src/engine/local/playlists.ts
 new file mode 100644
-index 0000000..c829e0e
+index 00000000..c829e0e4
 --- /dev/null
 +++ b/src/engine/local/playlists.ts
 @@ -0,0 +1,44 @@
@@ -1377,7 +1385,7 @@ index 0000000..c829e0e
 +};
 diff --git a/src/engine/local/scan.test.ts b/src/engine/local/scan.test.ts
 new file mode 100644
-index 0000000..00e3656
+index 00000000..00e36566
 --- /dev/null
 +++ b/src/engine/local/scan.test.ts
 @@ -0,0 +1,50 @@
@@ -1432,7 +1440,7 @@ index 0000000..00e3656
 +    });
 +});
 diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
-index bcf43f5..16262da 100644
+index bcf43f5c..16262da2 100644
 --- a/src/engine/local/scan.ts
 +++ b/src/engine/local/scan.ts
 @@ -33,6 +33,7 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {
@@ -1511,7 +1519,7 @@ index bcf43f5..16262da 100644
  }
  
 diff --git a/src/engine/playback/failover.test.ts b/src/engine/playback/failover.test.ts
-index 8f6e9c5..583f062 100644
+index 8f6e9c51..583f0623 100644
 --- a/src/engine/playback/failover.test.ts
 +++ b/src/engine/playback/failover.test.ts
 @@ -5,11 +5,21 @@ import {
@@ -1598,7 +1606,7 @@ index 8f6e9c5..583f062 100644
      test('advances the listen attempt until the maximum', () => {
          expect(nextListenAttempt(0)).toBe(1);
 diff --git a/src/engine/playback/failover.ts b/src/engine/playback/failover.ts
-index 5c1b004..39b27e5 100644
+index 5c1b0041..39b27e5e 100644
 --- a/src/engine/playback/failover.ts
 +++ b/src/engine/playback/failover.ts
 @@ -4,6 +4,13 @@ export const MID_PLAY_WINDOW_MS = 60_000;
@@ -1666,7 +1674,7 @@ index 5c1b004..39b27e5 100644
      if (failedAttempt === null) return null;
      const attempt = failedAttempt + 1;
 diff --git a/src/engine/playback/listeners.ts b/src/engine/playback/listeners.ts
-index 6de1122..777dc67 100644
+index 6de1122c..777dc67e 100644
 --- a/src/engine/playback/listeners.ts
 +++ b/src/engine/playback/listeners.ts
 @@ -4,7 +4,7 @@ import { addToHistory } from '@/engine/storage/history';
@@ -1833,7 +1841,7 @@ index 6de1122..777dc67 100644
              core.setLoading(false);
              core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index fe0bfd3..e1c8018 100644
+index d13c1c8a..1af6c87b 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
 @@ -1,4 +1,4 @@
@@ -1842,16 +1850,16 @@ index fe0bfd3..e1c8018 100644
  import { AutomixController } from '@/engine/automix/controller';
  import { audioGraph } from '@/engine/audio/graph';
  import { isIos, isWebKitGtk } from '@/engine/audio/platform';
-@@ -43,7 +43,7 @@ export class Player {
+@@ -53,7 +53,7 @@ export class Player {
          const core = this.core;
          core.hooks = {
              playNext: () => this.next(),
 -            recover: () => this.recovery.recoverMidPlay(),
 +            recover: () => this.recovery.recoverLoadFailure(),
              extendQueue: () => void this.extension.extendArtistIfNeeded(),
+             sleepExpired: () => this.pauseOnMute.forget(),
          };
-         const muted = getSetting(SETTINGS.muted);
-@@ -162,9 +162,9 @@ export class Player {
+@@ -178,9 +178,9 @@ export class Player {
      async togglePlay(): Promise<void> {
          const core = this.core;
          const element = core.active;
@@ -1863,7 +1871,7 @@ index fe0bfd3..e1c8018 100644
              core.resumePosition = 0;
              await core.playFromQueue(start);
              return;
-@@ -172,7 +172,7 @@ export class Player {
+@@ -188,7 +188,7 @@ export class Player {
          if (element.paused) {
              if (core.staleStream) return core.playFromQueue(element.currentTime);
              void audioGraph.resume();
@@ -1872,8 +1880,8 @@ index fe0bfd3..e1c8018 100644
              return;
          }
          this.pause();
-@@ -215,9 +215,9 @@ export class Player {
-         this.core.setMuted(!this.core.active.muted);
+@@ -233,9 +233,9 @@ export class Player {
+         this.pauseOnMute.sync();
      }
  
 -    chooseSource(track: Track, source: SourceKey | null): void {
@@ -1885,7 +1893,7 @@ index fe0bfd3..e1c8018 100644
          core.preloader.sourceChanged(track.id);
          if (core.listenRetry?.id === track.id) core.listenRetry = null;
 diff --git a/src/engine/playback/recommendations.ts b/src/engine/playback/recommendations.ts
-index afdb3a9..81438e9 100644
+index afdb3a92..81438e92 100644
 --- a/src/engine/playback/recommendations.ts
 +++ b/src/engine/playback/recommendations.ts
 @@ -30,17 +30,21 @@ interface Library extends SeedSources {
@@ -1915,7 +1923,7 @@ index afdb3a9..81438e9 100644
  };
  
 diff --git a/src/engine/playback/recovery.ts b/src/engine/playback/recovery.ts
-index c847036..226e542 100644
+index c8470368..226e542c 100644
 --- a/src/engine/playback/recovery.ts
 +++ b/src/engine/playback/recovery.ts
 @@ -6,14 +6,30 @@ import {
@@ -2018,7 +2026,7 @@ index c847036..226e542 100644
          const media = core.active.error;
 diff --git a/src/engine/playback/stream.test.ts b/src/engine/playback/stream.test.ts
 new file mode 100644
-index 0000000..e5c9934
+index 00000000..e5c9934d
 --- /dev/null
 +++ b/src/engine/playback/stream.test.ts
 @@ -0,0 +1,87 @@
@@ -2110,7 +2118,7 @@ index 0000000..e5c9934
 +    });
 +});
 diff --git a/src/engine/playback/stream.ts b/src/engine/playback/stream.ts
-index 40c1c3b..a069ce5 100644
+index 40c1c3b2..a069ce5a 100644
 --- a/src/engine/playback/stream.ts
 +++ b/src/engine/playback/stream.ts
 @@ -4,6 +4,8 @@ import { openAudioUrl } from '@/engine/api/direct-audio';
@@ -2161,7 +2169,7 @@ index 40c1c3b..a069ce5 100644
      const chosen = activeSource(track.id);
      const saved = offline && { ...directInfo(offline.url), quality: offline.quality, probe: offline.probe };
 diff --git a/src/engine/storage/playlists.ts b/src/engine/storage/playlists.ts
-index 643c159..cb67d8a 100644
+index 16d59741..999ea9e1 100644
 --- a/src/engine/storage/playlists.ts
 +++ b/src/engine/storage/playlists.ts
 @@ -33,7 +33,8 @@ export const collageImages = (tracks: readonly Pick<StoredTrack, 'album'>[]): st
@@ -2175,7 +2183,7 @@ index 643c159..cb67d8a 100644
  
  const save = async (playlist: UserPlaylist, action: 'create' | 'update'): Promise<UserPlaylist> => {
 diff --git a/src/engine/storage/stored.ts b/src/engine/storage/stored.ts
-index faab0e6..f4ec8e7 100644
+index faab0e6f..f4ec8e78 100644
 --- a/src/engine/storage/stored.ts
 +++ b/src/engine/storage/stored.ts
 @@ -41,6 +41,11 @@ export interface StoredTrack {
@@ -2191,7 +2199,7 @@ index faab0e6..f4ec8e7 100644
      enclosureUrl?: string | null;
      enclosureType?: string | null;
 diff --git a/src/engine/storage/wire.ts b/src/engine/storage/wire.ts
-index ede168a..d7b474c 100644
+index b8e4ab5a..0798177d 100644
 --- a/src/engine/storage/wire.ts
 +++ b/src/engine/storage/wire.ts
 @@ -57,6 +57,12 @@ const trackerInfo = (raw: Partial<TrackerInfo> | null | undefined): TrackerInfo
@@ -2245,7 +2253,7 @@ index ede168a..d7b474c 100644
      return {};
  };
  
-@@ -132,6 +162,13 @@ export const decodeTrack = (raw: StoredTrack): Track => {
+@@ -134,6 +164,13 @@ export const decodeTrack = (raw: StoredTrack): Track => {
      };
  };
  
@@ -2259,7 +2267,7 @@ index ede168a..d7b474c 100644
  export const encodeTrack = (track: Track): StoredTrack => ({
      id: track.id,
      title: track.title,
-@@ -143,7 +180,7 @@ export const encodeTrack = (track: Track): StoredTrack => ({
+@@ -145,7 +182,7 @@ export const encodeTrack = (track: Track): StoredTrack => ({
          ? {
                id: track.album.id,
                title: track.album.title,
@@ -2269,7 +2277,7 @@ index ede168a..d7b474c 100644
                label: track.album.label,
                copyright: track.album.copyright,
 diff --git a/src/engine/types.ts b/src/engine/types.ts
-index 7772a97..b2aa95b 100644
+index df41cba2..d57d0593 100644
 --- a/src/engine/types.ts
 +++ b/src/engine/types.ts
 @@ -43,7 +43,16 @@ export type TrackSource =
@@ -2291,7 +2299,7 @@ index 7772a97..b2aa95b 100644
  export interface Track {
      kind: 'track';
 diff --git a/src/features/home/useUserLibrary.ts b/src/features/home/useUserLibrary.ts
-index 1171e6d..57ba594 100644
+index 1171e6da..57ba5946 100644
 --- a/src/features/home/useUserLibrary.ts
 +++ b/src/features/home/useUserLibrary.ts
 @@ -1,14 +1,17 @@
@@ -2317,7 +2325,7 @@ index 1171e6d..57ba594 100644
      };
 diff --git a/src/features/library/DesktopSyncPanel.tsx b/src/features/library/DesktopSyncPanel.tsx
 new file mode 100644
-index 0000000..8b15c54
+index 00000000..8b15c54f
 --- /dev/null
 +++ b/src/features/library/DesktopSyncPanel.tsx
 @@ -0,0 +1,182 @@
@@ -2504,7 +2512,7 @@ index 0000000..8b15c54
 +    );
 +}
 diff --git a/src/features/library/Library.module.css b/src/features/library/Library.module.css
-index e272e7d..59f2417 100644
+index e272e7df..59f24171 100644
 --- a/src/features/library/Library.module.css
 +++ b/src/features/library/Library.module.css
 @@ -132,3 +132,109 @@
@@ -2618,7 +2626,7 @@ index e272e7d..59f2417 100644
 +    margin-inline-start: auto;
 +}
 diff --git a/src/features/library/LocalFilesTab.tsx b/src/features/library/LocalFilesTab.tsx
-index 59e09cb..5ac7eaa 100644
+index 59e09cb2..5ac7eaac 100644
 --- a/src/features/library/LocalFilesTab.tsx
 +++ b/src/features/library/LocalFilesTab.tsx
 @@ -1,16 +1,20 @@
@@ -2751,7 +2759,7 @@ index 59e09cb..5ac7eaa 100644
      );
  }
 diff --git a/src/features/library/LocalTrackList.tsx b/src/features/library/LocalTrackList.tsx
-index b7a1b39..6b994ff 100644
+index b7a1b39e..6b994ff5 100644
 --- a/src/features/library/LocalTrackList.tsx
 +++ b/src/features/library/LocalTrackList.tsx
 @@ -1,6 +1,6 @@
@@ -2772,7 +2780,7 @@ index b7a1b39..6b994ff 100644
          </TrackList>
 diff --git a/src/features/library/localView.ts b/src/features/library/localView.ts
 new file mode 100644
-index 0000000..2c38ae6
+index 00000000..2c38ae6b
 --- /dev/null
 +++ b/src/features/library/localView.ts
 @@ -0,0 +1,16 @@
@@ -2794,7 +2802,7 @@ index 0000000..2c38ae6
 +}
 diff --git a/src/features/local-album/LocalAlbum.module.css b/src/features/local-album/LocalAlbum.module.css
 new file mode 100644
-index 0000000..6f982de
+index 00000000..6f982dea
 --- /dev/null
 +++ b/src/features/local-album/LocalAlbum.module.css
 @@ -0,0 +1,28 @@
@@ -2828,7 +2836,7 @@ index 0000000..6f982de
 +}
 diff --git a/src/features/local-album/LocalAlbumCard.tsx b/src/features/local-album/LocalAlbumCard.tsx
 new file mode 100644
-index 0000000..40318ee
+index 00000000..40318eec
 --- /dev/null
 +++ b/src/features/local-album/LocalAlbumCard.tsx
 @@ -0,0 +1,35 @@
@@ -2869,7 +2877,7 @@ index 0000000..40318ee
 +}
 diff --git a/src/features/local-album/LocalAlbumTracks.tsx b/src/features/local-album/LocalAlbumTracks.tsx
 new file mode 100644
-index 0000000..129ae73
+index 00000000..129ae73d
 --- /dev/null
 +++ b/src/features/local-album/LocalAlbumTracks.tsx
 @@ -0,0 +1,74 @@
@@ -2949,7 +2957,7 @@ index 0000000..129ae73
 +}
 diff --git a/src/features/local-album/index.tsx b/src/features/local-album/index.tsx
 new file mode 100644
-index 0000000..ed39ddc
+index 00000000..ed39ddc9
 --- /dev/null
 +++ b/src/features/local-album/index.tsx
 @@ -0,0 +1,94 @@
@@ -3048,7 +3056,7 @@ index 0000000..ed39ddc
 +    );
 +}
 diff --git a/src/features/player/NowPlaying.tsx b/src/features/player/NowPlaying.tsx
-index d3f747e..e4b2bfa 100644
+index d3f747e3..e4b2bfa3 100644
 --- a/src/features/player/NowPlaying.tsx
 +++ b/src/features/player/NowPlaying.tsx
 @@ -120,7 +120,7 @@ function MediaSection({ track, cover, className, controlsClassName, idle, onExit
@@ -3061,7 +3069,7 @@ index d3f747e..e4b2bfa 100644
                      <AddToPlaylistButton track={track} />
                  </div>
 diff --git a/src/features/player/PlayerActions.tsx b/src/features/player/PlayerActions.tsx
-index 9720dab..d8f0ca1 100644
+index 9720dab2..d8f0ca11 100644
 --- a/src/features/player/PlayerActions.tsx
 +++ b/src/features/player/PlayerActions.tsx
 @@ -112,9 +112,9 @@ function DownloadControl({ track }: { track: Track }) {
@@ -3077,7 +3085,7 @@ index 9720dab..d8f0ca1 100644
      );
  }
 diff --git a/src/features/player/PlayerBar.tsx b/src/features/player/PlayerBar.tsx
-index 35dc2bd..ff46e3d 100644
+index 35dc2bdd..ff46e3d2 100644
 --- a/src/features/player/PlayerBar.tsx
 +++ b/src/features/player/PlayerBar.tsx
 @@ -53,7 +53,7 @@ export function PlayerBar() {
@@ -3090,7 +3098,7 @@ index 35dc2bd..ff46e3d 100644
                  <AddToPlaylistButton track={track} size="sm" />
                  <SleepTimerButton />
 diff --git a/src/features/queue/QueuePanel.tsx b/src/features/queue/QueuePanel.tsx
-index 2a4dde6..10a045a 100644
+index 2a4dde6b..10a045ac 100644
 --- a/src/features/queue/QueuePanel.tsx
 +++ b/src/features/queue/QueuePanel.tsx
 @@ -31,8 +31,9 @@ function RadioToggle() {
@@ -3148,7 +3156,7 @@ index 2a4dde6..10a045a 100644
                                      label={t('player.queue.addToPlaylist')}
                                      icon={<ListPlus />}
 diff --git a/src/features/recent/index.tsx b/src/features/recent/index.tsx
-index 81e648d..b9a4c20 100644
+index 81e648d2..b9a4c204 100644
 --- a/src/features/recent/index.tsx
 +++ b/src/features/recent/index.tsx
 @@ -1,10 +1,13 @@
@@ -3182,7 +3190,7 @@ index 81e648d..b9a4c20 100644
      return (
          <>
 diff --git a/src/features/shared/CollectionMenuItems.tsx b/src/features/shared/CollectionMenuItems.tsx
-index b5f7ceb..64f6a9d 100644
+index b5f7ceb9..64f6a9d3 100644
 --- a/src/features/shared/CollectionMenuItems.tsx
 +++ b/src/features/shared/CollectionMenuItems.tsx
 @@ -78,9 +78,15 @@ export function CollectionMenuItems({
@@ -3205,7 +3213,7 @@ index b5f7ceb..64f6a9d 100644
                  >
                      {t('common.actions.download')}
 diff --git a/src/features/shared/ConnectedTrackRow.tsx b/src/features/shared/ConnectedTrackRow.tsx
-index f17cab4..1e074bf 100644
+index f17cab40..1e074bf2 100644
 --- a/src/features/shared/ConnectedTrackRow.tsx
 +++ b/src/features/shared/ConnectedTrackRow.tsx
 @@ -56,7 +56,7 @@ function RowActions({ track, sortHandle }: { track: Track; sortHandle?: Sortable
@@ -3218,7 +3226,7 @@ index f17cab4..1e074bf 100644
      );
  }
 diff --git a/src/features/shared/SelectionBar.tsx b/src/features/shared/SelectionBar.tsx
-index 38bcf87..4787612 100644
+index 38bcf879..4787612c 100644
 --- a/src/features/shared/SelectionBar.tsx
 +++ b/src/features/shared/SelectionBar.tsx
 @@ -14,6 +14,7 @@ export function SelectionBar() {
@@ -3253,7 +3261,7 @@ index 38bcf87..4787612 100644
              <Button size="sm" pill variant="ghost" icon={<X />} onClick={clearSelection}>
                  {t('shared.selection.clear')}
 diff --git a/src/features/shared/SourceMenu.tsx b/src/features/shared/SourceMenu.tsx
-index ff9e2c7..6ffdb14 100644
+index ff9e2c76..6ffdb144 100644
 --- a/src/features/shared/SourceMenu.tsx
 +++ b/src/features/shared/SourceMenu.tsx
 @@ -1,8 +1,10 @@
@@ -3307,7 +3315,7 @@ index ff9e2c7..6ffdb14 100644
      );
  }
 diff --git a/src/features/shared/TrackMenu.tsx b/src/features/shared/TrackMenu.tsx
-index 3f69520..75e849a 100644
+index 3f69520e..75e849ac 100644
 --- a/src/features/shared/TrackMenu.tsx
 +++ b/src/features/shared/TrackMenu.tsx
 @@ -103,16 +103,21 @@ function QueueItems({ tracks }: { tracks: readonly Track[] }) {
@@ -3364,7 +3372,7 @@ index 3f69520..75e849a 100644
          <>
              <PlaybackItems track={track} />
 diff --git a/src/features/shared/actions.ts b/src/features/shared/actions.ts
-index d424bfe..0b5db04 100644
+index d424bfe1..0b5db046 100644
 --- a/src/features/shared/actions.ts
 +++ b/src/features/shared/actions.ts
 @@ -52,11 +52,16 @@ export const startRadio = async (track: Track): Promise<void> => {
@@ -3398,7 +3406,7 @@ index d424bfe..0b5db04 100644
      toast.success(fresh.length ? likedMessage(fresh) : i18n.t('shared.actions.alreadyLiked'));
  };
 diff --git a/src/features/shared/loaders.ts b/src/features/shared/loaders.ts
-index 3781903..5399eb4 100644
+index 37819039..5399eb4e 100644
 --- a/src/features/shared/loaders.ts
 +++ b/src/features/shared/loaders.ts
 @@ -1,4 +1,5 @@
@@ -3417,7 +3425,7 @@ index 3781903..5399eb4 100644
 +    return resolveLocalTracks(resolved.tracks);
  };
 diff --git a/src/features/shared/playlistImport/runImport.ts b/src/features/shared/playlistImport/runImport.ts
-index ccb346f..cb8b8e1 100644
+index ccb346fb..cb8b8e1c 100644
 --- a/src/features/shared/playlistImport/runImport.ts
 +++ b/src/features/shared/playlistImport/runImport.ts
 @@ -9,6 +9,7 @@ import {
@@ -3447,7 +3455,7 @@ index ccb346f..cb8b8e1 100644
          title: item.title,
          artist: item.artist,
 diff --git a/src/features/userplaylist/PlaylistActions.tsx b/src/features/userplaylist/PlaylistActions.tsx
-index 2dba37b..d42e575 100644
+index a7d8e815..36079627 100644
 --- a/src/features/userplaylist/PlaylistActions.tsx
 +++ b/src/features/userplaylist/PlaylistActions.tsx
 @@ -141,6 +141,7 @@ export function PlaylistActions({ playlist, tracks, owned, sort, onSortChange }:
@@ -3479,7 +3487,7 @@ index 2dba37b..d42e575 100644
              menu={
                  (owned || offlineSupported) && (
 diff --git a/src/features/userplaylist/RecommendedTracks.tsx b/src/features/userplaylist/RecommendedTracks.tsx
-index 3e6658b..31e8683 100644
+index 3e6658bf..31e8683c 100644
 --- a/src/features/userplaylist/RecommendedTracks.tsx
 +++ b/src/features/userplaylist/RecommendedTracks.tsx
 @@ -74,13 +74,14 @@ function RecommendationList({ playlist, query, tracks }: RecommendationListProps
@@ -3500,7 +3508,7 @@ index 3e6658b..31e8683 100644
      return (
          <Section
 diff --git a/src/features/userplaylist/usePlaylistData.ts b/src/features/userplaylist/usePlaylistData.ts
-index 457be19..6fdff75 100644
+index 457be19e..6fdff755 100644
 --- a/src/features/userplaylist/usePlaylistData.ts
 +++ b/src/features/userplaylist/usePlaylistData.ts
 @@ -1,10 +1,12 @@
@@ -3553,7 +3561,7 @@ index 457be19..6fdff75 100644
      const data: PlaylistData = loaded?.id === id ? loaded.data : { status: 'loading' };
      const replace = (playlist: UserPlaylist) =>
 diff --git a/src/i18n/locales/en/library.json b/src/i18n/locales/en/library.json
-index 2218d96..a5d7491 100644
+index 2304470f..dccaf404 100644
 --- a/src/i18n/locales/en/library.json
 +++ b/src/i18n/locales/en/library.json
 @@ -59,6 +59,25 @@
@@ -3582,7 +3590,7 @@ index 2218d96..a5d7491 100644
          }
      },
      "liked": {
-@@ -178,5 +197,14 @@
+@@ -179,5 +198,14 @@
          "add": "Add albums",
          "inFolder": "Albums in this folder",
          "likeFirst": "Like an album first"
@@ -3598,7 +3606,7 @@ index 2218d96..a5d7491 100644
      }
  }
 diff --git a/src/stores/sources.ts b/src/stores/sources.ts
-index 0d68c53..879ae9f 100644
+index 0d68c53b..879ae9f5 100644
 --- a/src/stores/sources.ts
 +++ b/src/stores/sources.ts
 @@ -1,13 +1,13 @@

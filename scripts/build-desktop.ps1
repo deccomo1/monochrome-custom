@@ -25,7 +25,7 @@ $nodeModules = Join-Path $web 'node_modules'
 if ($InstallWebDeps -or -not (Test-Path $nodeModules)) {
     Write-Step 'Installing web frontend dependencies (npm install)'
     Push-Location $web
-    try { npm install --no-audit --no-fund } finally { Pop-Location }
+    try { npm install --no-audit --no-fund --no-package-lock } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw 'npm install failed in web/.' }
 }
 

@@ -12,7 +12,8 @@ You are helping me maintain a customized build of **Monochrome** (a music app) o
 - Toolkit folder (scripts + docs): `C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom`
   - `README.md` — full upkeep/recovery guide (read it if you can)
   - `scripts\status.ps1` — prints installed app, repos, sync server, IPA version/build, latest mirror build run, latest upstream commits
-  - `scripts\build-desktop.ps1` — builds the desktop app (`npx tauri build --no-bundle`), backs up old exe, installs, relaunches, checks LAN sync server
+  - `scripts\update-desktop.ps1` (`update-desktop.cmd`) — fetches latest official desktop + web `v2`, backs up branches, rebases custom commits onto the update, builds/installs/relaunches, pushes backups, refreshes patches/STATE; stops safely with conflict instructions if rebase conflicts
+  - `scripts\build-desktop.ps1` — builds the current local custom source (`npx tauri build --no-bundle`), backs up old exe, installs, relaunches, checks LAN sync server (does not pull official changes)
   - `scripts\build-ios.ps1` — pushes iPhone source branch + snapshot to build mirror, waits for GitHub Actions, downloads IPA to `C:\Users\woori\Downloads\Monochrome-DesktopLocalSync-unsigned.ipa`
 - Desktop source: `C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP` (git repo, branch `main`)
   - upstream: `https://github.com/monochrome-music/desktop-app` (remote `origin`, branch `main`)
@@ -23,10 +24,10 @@ You are helping me maintain a customized build of **Monochrome** (a music app) o
   - upstream: `https://github.com/monochrome-music/mobile` (remote `origin`, branch `main`)
   - IPA builds run from public non-fork mirror repo `https://github.com/deccomo1/mobile-build` branch `desktop-local-sync` (snapshot tree pushed by `build-ios.ps1`; workflow `.github/workflows/build-ios-ipa.yml` runs there)
 - Patches/reference backup: `…\monochrome-custom\patches\` (`desktop-outer`, `web-v2`, `mobile`, each with numbered `git format-patch` files + `combined.patch`). Toolkit repo is backed up at `https://github.com/deccomo1/monochrome-custom`.
-- Installed desktop exe: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`; version 2.0.87; official backup exe at `…\monochromeDESKTOP\src-tauri\target\monochromedesktop-2.0.87-official-backup.exe`.
+- Installed desktop exe: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`; version 2.0.88 custom; previous exe backup at `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe.bak`.
 - Desktop LAN sync config: `%APPDATA%\com.monochrome-music.monochrome\local_sync.json`; server on port 48321 (or 48322–48360); shared folder is `C:\Users\woori\Music`.
 - iPhone IPA build: workflow uses `macos-26-intel`, XcodeGen from release zip, `xcodebuild -downloadComponent MetalToolchain`, device-only Rust core build with `--config profile.release.lto=false`, `codegen-units=16`, `opt-level=2`, cache key hashes `core/Cargo.lock`, `core/Cargo.toml`, `core/src/**/*.rs`. Takes ~10–20 min. App version `1.0.1`, build = CI run number, bundle ID `st.monochrome.ios`.
-- Current state (2026-12-29): desktop outer HEAD `fdbbcf7` (12 custom commits on base `c54104e`), web v2 HEAD `ef273f2` (6 custom commits on base `48f4969`), mobile `desktop-local-sync` HEAD `5f419b0` (17 custom commits on base `c3142bc`), IPA version `1.0.1` (build = CI run number on mobile-build).
+- Current state (2026-12-30): desktop outer HEAD `ab7a98f` (13 custom commits on base `b06fc1e`), web v2 HEAD `3edb1344` (6 custom commits on base `9811fc3d`), mobile `desktop-local-sync` HEAD `5f419b0` (17 custom commits on base `c3142bc`), IPA version `1.0.1` (build = CI run number on mobile-build).
 
 ## What is custom (do not lose these)
 
@@ -38,19 +39,18 @@ You are helping me maintain a customized build of **Monochrome** (a music app) o
 
 1. Work on Windows PowerShell. Don't delete or reset my app data, music folder, or git history. Don't print tokens or secrets.
 2. Commit and push each change: desktop → `git -C …\monochromeDESKTOP push custom main`; web → `git -C …\monochromeDESKTOP\web push origin v2`; mobile → `git -C …\monochromeMOBILE push https://github.com/deccomo1/mobile.git HEAD:desktop-local-sync`; toolkit → `git -C …\monochrome-custom push origin main`. (Desktop `origin` is upstream and rejects pushes.)
-3. Prefer the toolkit scripts (`scripts\status.ps1`, `scripts\build-desktop.ps1`, `scripts\build-ios.ps1`). If a script fails, ask for its output and debug step by step.
+3. Prefer the toolkit scripts (`scripts\status.ps1`, `scripts\update-desktop.ps1`, `scripts\build-desktop.ps1`, `scripts\build-ios.ps1`). If a script fails, ask for its output and debug step by step.
 4. Before rebasing/updating anything, create a backup branch and refresh patches (`README.md` §7). If a rebase gets conflicts, `git rebase --abort` is safe and returns to the previous state.
-5. Official Monochrome Desktop auto-updates overwrite the custom exe. If that happens, rebuild with `build-desktop.ps1` (or update/rebase sources onto upstream first if I want the new official version too).
+5. Official Monochrome Desktop auto-updates overwrite the custom exe. Run `update-desktop.cmd` (or `scripts\update-desktop.ps1`) to get the official update and re-apply my custom changes; if it stops on conflicts, resolve them with me, `git rebase --continue`, then rerun it. `build-desktop.cmd` only rebuilds the older local custom source without the new official version.
 6. GitHub Actions on `deccomo1/mobile` is disabled. Never rely on it; build via `deccomo1/mobile-build` (the script handles the snapshot). If `mobile-build` also fails, create another empty public non-fork repo under `deccomo1` and pass `-MirrorRepo owner/repo`.
 7. When installing the IPA on my iPhone: install over the existing app with the same sideload tool (SideStore/Sideloadly/AltStore) and same Apple ID — don't uninstall first — so data transfers. Settings → Updates → Current version shows `1.0.1 (build)`.
 
 ## Likely tasks I will ask for
 
 - **“A Monochrome update came out, update my custom build.”**
-  1. Run `pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\status.ps1` and ask me for the output.
-  2. Save backups/patches first (`README.md` §7 and `git branch backup/pre-update` in each repo).
-  3. Desktop outer: `git fetch origin` then `git rebase origin/main`; web: fetch upstream v2 and `git rebase upstream/v2`; mobile: `git fetch origin` and `git rebase origin/main`. Resolve conflicts using the custom files/patches in `README.md` as reference, then run `scripts\build-desktop.ps1` and `scripts\build-ios.ps1`, push all repos, update patches + `STATE.md`.
-  4. Validate using the checklist in `README.md` §5.
+  1. For the desktop app, run `pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\update-desktop.ps1` (or have me press `update-desktop.cmd`). It fetches the official desktop + web updates, creates backup branches, rebases custom commits onto them, builds/installs, pushes, and refreshes patches/STATE. If it pauses on conflicts: edit the listed files to keep both official + custom behavior, `git -C <repo> add <file>`, `git -C <repo> rebase --continue`, then rerun `update-desktop.ps1`. `git -C <repo> rebase --abort` cancels safely.
+  2. For the iPhone app (optional, separate): run `scripts\status.ps1`, then rebase `monochromeMOBILE` `desktop-local-sync` onto `origin/main`, resolve conflicts using the custom files/patches in `README.md`, push to `deccomo1/mobile`, and run `scripts\build-ios.ps1`.
+  3. Validate using the checklist in `README.md` §5.
 - **“Something stopped working / download failed / covers missing / phone can't connect.”** Read the troubleshooting table in `README.md` §6, run `status.ps1`, and inspect the app log at `%LOCALAPPDATA%\com.monochrome-music.monochrome\logs\monochrome.log` or the Downloads tab error text.
 - **“Build me the desktop / IPA after a code change.”** Edit sources, test/build with the scripts, commit + push, report the new IPA version/build and reminder to install over the old app.
 

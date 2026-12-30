@@ -65,7 +65,7 @@ index 0000000..1ad63b9
 +
 +iOS IPA: push to `deccomo1/mobile` branch `desktop-local-sync` to keep the source. GitHub disabled Actions on that fork ("Workflows are not currently being run on this fork due to the scale of GitHub Actions usage"; only the fork's maintainer can re-enable them from its Actions page), so the IPA is built from the public snapshot mirror `https://github.com/deccomo1/mobile-build` branch `desktop-local-sync`: push the current mobile tree there as a fresh snapshot commit, wait for the **Build unsigned iOS IPA** workflow, download the `ios-ipa` artifact, unzip to get `Monochrome-DesktopLocalSync-unsigned.ipa`, then sideload it (SideStore/Sideloadly/AltStore) over the installed Monochrome app.
 diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
-index 490bf49..37f4a4b 100644
+index 490bf49..11279d7 100644
 --- a/src-tauri/Cargo.lock
 +++ b/src-tauri/Cargo.lock
 @@ -84,6 +84,34 @@ version = "0.7.9"
@@ -386,7 +386,7 @@ index 490bf49..37f4a4b 100644
  [[package]]
  name = "monochromedesktop"
 -version = "2.0.38"
-+version = "2.0.87"
++version = "2.0.88"
  dependencies = [
   "base64 0.22.1",
   "chrono",
@@ -723,7 +723,7 @@ index 490bf49..37f4a4b 100644
   "zcheapstr",
   "zvariant_derive 5.14.0",
 diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
-index ced7ff0..ed77f7c 100644
+index e5b592f..8173bbc 100644
 --- a/src-tauri/Cargo.toml
 +++ b/src-tauri/Cargo.toml
 @@ -34,6 +34,11 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking",
@@ -1781,7 +1781,7 @@ index 0000000..2dbf327
 +    }
 +}
 diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
-index bd0a4c1..f86cc22 100644
+index c8b041b..172bd37 100644
 --- a/src-tauri/tauri.conf.json
 +++ b/src-tauri/tauri.conf.json
 @@ -6,7 +6,7 @@

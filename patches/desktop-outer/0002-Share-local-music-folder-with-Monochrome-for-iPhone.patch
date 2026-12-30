@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 15:21:17 +1100
-Subject: [PATCH 02/12] Share local music folder with Monochrome for iPhone
+Subject: [PATCH 02/13] Share local music folder with Monochrome for iPhone
 
 ---
  LOCAL_SYNC.md               |  46 ++
@@ -717,7 +717,7 @@ index 62972e2..37f4a4b 100644
   "zcheapstr",
   "zvariant_derive 5.14.0",
 diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
-index ced7ff0..ed77f7c 100644
+index e5b592f..8173bbc 100644
 --- a/src-tauri/Cargo.toml
 +++ b/src-tauri/Cargo.toml
 @@ -34,6 +34,11 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking",

@@ -11,7 +11,7 @@ Subject: [PATCH 2/6] Skip unreadable entries when scanning local files
  create mode 100644 src/engine/local/scan.test.ts
 
 diff --git a/src/engine/local/library.ts b/src/engine/local/library.ts
-index 61bf506..9c26b67 100644
+index 61bf5063..9c26b670 100644
 --- a/src/engine/local/library.ts
 +++ b/src/engine/local/library.ts
 @@ -40,7 +40,13 @@ const scan = async (directory: FileSystemDirectoryHandle) => {
@@ -31,7 +31,7 @@ index 61bf506..9c26b67 100644
              if (tracks.length % BATCH === 0) update({ tracks: [...tracks] });
 diff --git a/src/engine/local/scan.test.ts b/src/engine/local/scan.test.ts
 new file mode 100644
-index 0000000..00e3656
+index 00000000..00e36566
 --- /dev/null
 +++ b/src/engine/local/scan.test.ts
 @@ -0,0 +1,50 @@
@@ -86,7 +86,7 @@ index 0000000..00e3656
 +    });
 +});
 diff --git a/src/engine/local/scan.ts b/src/engine/local/scan.ts
-index 697bd80..5fbcd79 100644
+index 697bd80c..5fbcd796 100644
 --- a/src/engine/local/scan.ts
 +++ b/src/engine/local/scan.ts
 @@ -69,14 +69,50 @@ export const fileToTrack = async (file: File, path: string): Promise<Track> => {

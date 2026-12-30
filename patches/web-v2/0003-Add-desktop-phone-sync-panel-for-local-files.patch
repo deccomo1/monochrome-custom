@@ -15,7 +15,7 @@ Subject: [PATCH 3/6] Add desktop phone sync panel for local files
 
 diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
 new file mode 100644
-index 0000000..2511fe8
+index 00000000..2511fe8e
 --- /dev/null
 +++ b/src/engine/desktop/localSync.ts
 @@ -0,0 +1,31 @@
@@ -52,7 +52,7 @@ index 0000000..2511fe8
 +export const localSyncClear = (): Promise<LocalSyncStatus | null> => call('local_sync_clear');
 diff --git a/src/features/library/DesktopSyncPanel.tsx b/src/features/library/DesktopSyncPanel.tsx
 new file mode 100644
-index 0000000..8b15c54
+index 00000000..8b15c54f
 --- /dev/null
 +++ b/src/features/library/DesktopSyncPanel.tsx
 @@ -0,0 +1,182 @@
@@ -239,7 +239,7 @@ index 0000000..8b15c54
 +    );
 +}
 diff --git a/src/features/library/Library.module.css b/src/features/library/Library.module.css
-index e272e7d..59f2417 100644
+index e272e7df..59f24171 100644
 --- a/src/features/library/Library.module.css
 +++ b/src/features/library/Library.module.css
 @@ -132,3 +132,109 @@
@@ -353,7 +353,7 @@ index e272e7d..59f2417 100644
 +    margin-inline-start: auto;
 +}
 diff --git a/src/features/library/LocalFilesTab.tsx b/src/features/library/LocalFilesTab.tsx
-index 205355d..5ac7eaa 100644
+index 205355d3..5ac7eaac 100644
 --- a/src/features/library/LocalFilesTab.tsx
 +++ b/src/features/library/LocalFilesTab.tsx
 @@ -11,6 +11,7 @@ import { errorMessage } from '@/lib/error';
@@ -424,7 +424,7 @@ index 205355d..5ac7eaa 100644
                  <CollectionActions playback={playback} playLabel={t('common.actions.play')}>
                      <Button onClick={choose} disabled={status === 'scanning'}>
 diff --git a/src/i18n/locales/en/library.json b/src/i18n/locales/en/library.json
-index 3d078b1..a5d7491 100644
+index fee99723..dccaf404 100644
 --- a/src/i18n/locales/en/library.json
 +++ b/src/i18n/locales/en/library.json
 @@ -62,7 +62,23 @@

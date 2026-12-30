@@ -85,19 +85,23 @@ Installed paths:
 
 ## 4. Everyday commands (no AI needed)
 
-From `C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom` (or double-click `status.cmd`, `build-desktop.cmd`, `build-ios.cmd` in that folder if you prefer not to type commands):
+From `C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom` (or double-click `update-desktop.cmd`, `status.cmd`, `build-desktop.cmd`, `build-ios.cmd` in that folder if you prefer not to type commands):
 
 ```powershell
-# 1. Check installed exe, repos, sync server, latest IPA and upstream commits
+# 1. Official Monochrome Desktop update? Fetch it, re-apply your custom changes on top, build + install
+pwsh -File .\scripts\update-desktop.ps1
+
+# 2. Check installed exe, repos, sync server, latest IPA and upstream commits
 pwsh -File .\scripts\status.ps1
 
-# 2. Rebuild + install + relaunch the Windows desktop app (backs up old exe first)
+# 3. Rebuild + install + relaunch your CURRENT local custom source (does not pull official changes)
 pwsh -File .\scripts\build-desktop.ps1
 
-# 3. Build a fresh iPhone IPA via GitHub Actions (pushes fork + mobile-build snapshot, downloads IPA)
+# 4. Build a fresh iPhone IPA via GitHub Actions (pushes fork + mobile-build snapshot, downloads IPA)
 pwsh -File .\scripts\build-ios.ps1
 ```
 
+`update-desktop.ps1` is the "get the new official update + keep my custom changes" command. It fetches the latest `desktop-app` `main` and `monochrome` `v2`, saves `backup/pre-update-<timestamp>` branches, rebases your custom commits onto them, runs `npm install` if web dependencies changed, builds/installs/relaunches the desktop app, pushes the updated branches to the backup/fork remotes, and refreshes patches + `STATE.md`. If official edits conflict with custom edits it stops before building, leaves the installed app untouched, and prints the conflicting files + continue/abort commands. Options: `-NoBuild`, `-NoPush`, `-SkipPatches`, `-InstallWebDeps`, `-DesktopDir`, `-InstalledExe`.
 `build-desktop.ps1` options: `-NoInstall`, `-NoRelaunch`, `-InstallWebDeps` (run `npm install` in `web`), `-DesktopDir`, `-InstalledExe`.
 `build-ios.ps1` options: `-SkipForkPush`, `-MirrorRepo`, `-Branch`, `-OutIpa`, `-TimeoutMinutes` (default 90).
 
@@ -129,34 +133,42 @@ npx tauri build --no-bundle
 
 First run `pwsh -File .\scripts\status.ps1` — it prints the latest upstream commits for desktop (`desktop-app main`), frontend (`monochrome v2`), and mobile (`mobile main`). Also regenerate patch backups before changing history (see §7).
 
-### A. Desktop app was overwritten by its auto-updater
-The official desktop app checks `https://github.com/monochrome-music/desktop-app/releases/latest/download/latest.json` and can replace the custom exe. If that happens, you have two choices:
-1. **Just restore the custom build** (source still has custom commits): run `scripts\build-desktop.ps1`; it rebuilds from local source, backs up the current exe, installs and relaunches.
-2. **Adopt the new official version + custom changes**: update sources, rebase, rebuild:
-   ```powershell
-   # Desktop outer
-   cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP
-   git status                      # commit any local work first
-   git fetch origin
-   git rebase origin/main          # replays custom commits 5ac7d03..fdbbcf7 onto new upstream
-   # resolve conflicts (key custom files listed below), then:
-   pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\build-desktop.ps1
-   git push custom main
-   ```
-   ```powershell
-   # Frontend v2 (nested repo)
-   cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP\web
-   git status
-   git fetch origin
-   git remote add upstream https://github.com/monochrome-music/monochrome.git   # only if missing
-   git fetch upstream v2
-   git rebase upstream/v2          # replays custom commits 48f4969..ef273f2 onto new upstream v2
-   npm install --no-audit --no-fund  # only needed if package.json/package-lock changed
-   git push origin HEAD:v2 --force-with-lease
-   # then rebuild desktop with build-desktop.ps1
-   ```
-   If a rebase goes wrong: `git rebase --abort` returns to the pre-rebase state; the patches in `patches\` are a fallback (`git am --3way patches\web-v2\*.patch` on a fresh upstream branch, or `git apply --3way patches\web-v2\combined.patch`).
-   Desktop conflicts are most likely in `src-tauri/src/local_sync.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json` (`beforeBuildCommand`), `src-tauri/Cargo.toml`, and `src-tauri/Cargo.lock`. Frontend conflicts are most likely around `src/features/library/LocalFilesTab.tsx`, `DesktopSyncPanel.tsx`, `engine/local/*`, playlist/storage modules.
+### A. Desktop app was overwritten by its auto-updater (or a new official version came out)
+The official desktop app checks `https://github.com/monochrome-music/desktop-app/releases/latest/download/latest.json` and can replace the custom exe. You have two choices:
+1. **Get the official update + keep your custom changes (recommended)**: double-click **`update-desktop.cmd`** (or run `pwsh -File .\scripts\update-desktop.ps1`). It:
+   - fetches latest official `desktop-app` `main` and `monochrome` `v2`;
+   - creates local `backup/pre-update-<timestamp>` branches;
+   - rebases your custom commits onto the new official commits (outer repo + nested `web` repo);
+   - runs `npm install` automatically if upstream changed web package files;
+   - builds, backs up the installed exe, installs, and relaunches the combined build;
+   - force-with-lease pushes the updated branches to `deccomo1/monochrome-desktop-custom` and `deccomo1/monochrome` `v2`;
+   - refreshes `patches\desktop-outer`, `patches\web-v2`, `patches\README.md`, `STATE.md` and the current-state line in `AI-HANDOFF.md`.
+   If an official change conflicts with a custom change, the script stops **before** building/installing, leaves the installed app untouched, prints the conflicting files, and tells you the abort/continue commands. Resolve the conflict markers, run `git -C <repo> add <file>` + `git -C <repo> rebase --continue` (or send the output + `AI-HANDOFF.md` to an AI), then run `update-desktop.cmd` again to build/install and finish.
+2. **Just restore the previous custom build without the official update**: run `scripts\build-desktop.ps1`; it rebuilds from current local source and overwrites the new official exe with your older custom version.
+
+Manual fallback if a script fails or a conflict needs resolving:
+```powershell
+# Desktop outer
+cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP
+git status                      # commit any local work first
+git fetch origin
+git rebase origin/main          # replays custom commits onto new upstream
+# resolve conflicts (key custom files listed below), then:
+pwsh -File C:\Users\woori\OneDrive\Documents\monochrome\monochrome-custom\scripts\build-desktop.ps1
+git push --force-with-lease custom main
+```
+```powershell
+# Frontend v2 (nested repo)
+cd C:\Users\woori\OneDrive\Documents\monochrome\monochromeDESKTOP\web
+git status
+git fetch upstream v2           # remote upstream = https://github.com/monochrome-music/monochrome.git
+git rebase upstream/v2
+npm install --no-audit --no-fund  # only if package.json/package-lock changed
+git push --force-with-lease origin v2
+# then rebuild desktop with build-desktop.ps1 (or rerun update-desktop.ps1)
+```
+If a rebase goes wrong: `git rebase --abort` returns to the pre-rebase state; the patches in `patches\` are a fallback (`git am --3way patches\web-v2\*.patch` on a fresh upstream branch, or `git apply --3way patches\web-v2\combined.patch`).
+Desktop conflicts are most likely in `src-tauri/src/local_sync.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json` (`beforeBuildCommand`), `src-tauri/Cargo.toml`, and `src-tauri/Cargo.lock`. Frontend conflicts are most likely around `src/features/library/LocalFilesTab.tsx`, `DesktopSyncPanel.tsx`, `engine/local/*`, `engine/import/*`, playlist/storage modules.
 
 ### B. Re-applying cleanly from patches (if history is messy)
 ```powershell
@@ -215,7 +227,7 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 | IPA build takes >45 min / runner cancelled during core build | The workflow builds the device core with `--config profile.release.lto=false`, `codegen-units=16`, `opt-level=2`; keep those flags and the source-hash cache key. Full LTO was too slow on the Intel runner. |
 | SideStore/Sideloadly build fails or doesn't update | Make sure `ios/Monochrome/Info.plist` still has `CFBundleIdentifier=$(PRODUCT_BUNDLE_IDENTIFIER)` → `st.monochrome.ios`; new build version must be higher (project.yml + workflow `CURRENT_PROJECT_VERSION=${{ github.run_number }}`). |
 | Data missing after updating IPA | You probably uninstalled the old app or signed with a different Apple ID/team/bundle ID. Install over the existing app with the same Apple ID (see §4). Cloud account sync + Library/Settings backups recover cloud data; local files re-download after re-entering pairing code. |
-| Official desktop auto-update overwrote custom app | Rebuild with `scripts\build-desktop.ps1` (source still custom), or update/rebase sources per §5A if you want the new official version included. |
+| Official desktop auto-update overwrote custom app | Run `update-desktop.cmd` to get the official update + re-apply your custom changes (or `scripts\build-desktop.ps1` to just restore the older custom build). See §5A. |
 | GitHub credential/API 401/403 | Sign in via Git Credential Manager on this PC (`git ls-remote https://github.com/deccomo1/mobile.git`), ensure the account has push access to `deccomo1/*` repos. Scripts never store/print the token. |
 | Any script is missing or this PC is lost | Clone `https://github.com/deccomo1/monochrome-custom` (this toolkit), `deccomo1/monochrome-desktop-custom`, `deccomo1/monochrome` (v2), `deccomo1/mobile` (`desktop-local-sync`) and follow this README (`AI-HANDOFF.md` can guide you). |
 
