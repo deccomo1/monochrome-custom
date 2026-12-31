@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 17:50:51 +1100
-Subject: [PATCH 5/6] Recover streaming playback faster from stalls
+Subject: [PATCH 5/7] Recover streaming playback faster from stalls
 
 ---
  src/engine/api/listen-source.test.ts | 14 ++++-
@@ -301,13 +301,13 @@ index 8f6e9c51..583f0623 100644
      test('advances the listen attempt until the maximum', () => {
          expect(nextListenAttempt(0)).toBe(1);
 diff --git a/src/engine/playback/failover.ts b/src/engine/playback/failover.ts
-index 5c1b0041..39b27e5e 100644
+index 1ed19589..d8161da1 100644
 --- a/src/engine/playback/failover.ts
 +++ b/src/engine/playback/failover.ts
-@@ -4,6 +4,13 @@ export const MID_PLAY_WINDOW_MS = 60_000;
- export const SESSION_RENEW_INTERVAL_MS = 60_000;
+@@ -5,6 +5,13 @@ export const SESSION_RENEW_INTERVAL_MS = 60_000;
  export const UNAVAILABLE_DEDUPE_MS = 30_000;
  export const STALL_TIMEOUT_MS = 12_000;
+ export const MAX_SKIPS_IN_A_ROW = 5;
 +export const STALL_RECOVERY_MS = 3_000;
 +export const STALL_PREEMPT_GRACE_MS = 6_000;
 +export const STALL_PREEMPT_BUFFER_S = 8;
@@ -318,7 +318,7 @@ index 5c1b0041..39b27e5e 100644
  
  export interface MidPlayRecovery {
      id: string;
-@@ -32,6 +39,49 @@ export const decideMidPlayRecovery = (
+@@ -33,6 +40,49 @@ export const decideMidPlayRecovery = (
      return { retry: true, state: next, delayMs: 750 * 2 ** (count - 1) };
  };
  
@@ -536,10 +536,10 @@ index 6de1122c..777dc67e 100644
              core.setLoading(false);
              core.events.emit('log', `media error ${element.error?.code ?? '?'} ${element.error?.message ?? ''}`);
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index d13c1c8a..388a7fe6 100644
+index c55c5439..2d578169 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
-@@ -53,7 +53,7 @@ export class Player {
+@@ -54,7 +54,7 @@ export class Player {
          const core = this.core;
          core.hooks = {
              playNext: () => this.next(),
@@ -548,7 +548,7 @@ index d13c1c8a..388a7fe6 100644
              extendQueue: () => void this.extension.extendArtistIfNeeded(),
              sleepExpired: () => this.pauseOnMute.forget(),
          };
-@@ -178,9 +178,9 @@ export class Player {
+@@ -179,9 +179,9 @@ export class Player {
      async togglePlay(): Promise<void> {
          const core = this.core;
          const element = core.active;
@@ -560,7 +560,7 @@ index d13c1c8a..388a7fe6 100644
              core.resumePosition = 0;
              await core.playFromQueue(start);
              return;
-@@ -188,7 +188,7 @@ export class Player {
+@@ -189,7 +189,7 @@ export class Player {
          if (element.paused) {
              if (core.staleStream) return core.playFromQueue(element.currentTime);
              void audioGraph.resume();
@@ -570,7 +570,7 @@ index d13c1c8a..388a7fe6 100644
          }
          this.pause();
 diff --git a/src/engine/playback/recovery.ts b/src/engine/playback/recovery.ts
-index c8470368..226e542c 100644
+index de0936ef..3fd4e222 100644
 --- a/src/engine/playback/recovery.ts
 +++ b/src/engine/playback/recovery.ts
 @@ -6,14 +6,30 @@ import {
@@ -651,16 +651,19 @@ index c8470368..226e542c 100644
          void core.playFromQueue(core.active.currentTime || 0, { gesture: true });
          return true;
      }
-@@ -73,11 +113,16 @@ export class Recovery {
+@@ -75,14 +115,19 @@ export class Recovery {
  
      private failStream(problem: SessionProblem | null = null): void {
          const core = this.core;
 -        if (!problem && (this.recoverMidPlay() || this.failover())) return;
          const key = failureKey(core.stream?.listenId ?? null, core.active.src, core.track?.id ?? null);
--        if (key && key === this.lastFailureKey) return;
--        this.lastFailureKey = key;
+-        if (key && key === this.lastFailureKey) {
 +        const now = Date.now();
-+        if (key && this.lastFailure?.key === key && now - this.lastFailure.at < FAILURE_DEDUPE_MS) return;
++        if (key && this.lastFailure?.key === key && now - this.lastFailure.at < FAILURE_DEDUPE_MS) {
+             if (!problem) core.skipUnavailable(core.track);
+             return;
+         }
+-        this.lastFailureKey = key;
 +        if (!problem && this.tryRecover()) return;
 +        this.budget = null;
 +        this.lastFailure = key ? { key, at: now } : null;

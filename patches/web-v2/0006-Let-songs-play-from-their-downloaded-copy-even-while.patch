@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Tue, 29 Dec 2026 15:33:16 +1100
-Subject: [PATCH 6/6] Let songs play from their downloaded copy even while
+Subject: [PATCH 6/7] Let songs play from their downloaded copy even while
  online
 
 ---
@@ -144,7 +144,7 @@ index eae2f4f4..2cc0c2eb 100644
  export const noteServed = (id: Id, source: StreamSource, label: string): void => {
      const key = `${id}@${source}`;
 diff --git a/src/engine/playback/player.ts b/src/engine/playback/player.ts
-index 388a7fe6..1af6c87b 100644
+index 2d578169..5e0de860 100644
 --- a/src/engine/playback/player.ts
 +++ b/src/engine/playback/player.ts
 @@ -1,4 +1,4 @@
@@ -153,7 +153,7 @@ index 388a7fe6..1af6c87b 100644
  import { AutomixController } from '@/engine/automix/controller';
  import { audioGraph } from '@/engine/audio/graph';
  import { isIos, isWebKitGtk } from '@/engine/audio/platform';
-@@ -233,9 +233,9 @@ export class Player {
+@@ -234,9 +234,9 @@ export class Player {
          this.pauseOnMute.sync();
      }
  

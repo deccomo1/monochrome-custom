@@ -1,0 +1,722 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Thu, 31 Dec 2026 15:28:41 +1100
+Subject: [PATCH 7/7] Add CSS theme file import to Appearance settings
+
+---
+ src/engine/storage/settings-schema.ts         |   8 +
+ src/engine/theme/css.test.ts                  | 132 ++++++++
+ src/engine/theme/css.ts                       | 290 ++++++++++++++++++
+ .../settings/panels/ThemePicker.module.css    |   4 +
+ src/features/settings/panels/ThemePicker.tsx  | 105 ++++++-
+ src/features/theme/theme.ts                   |  16 +-
+ src/i18n/locales/en/settings.json             |   6 +
+ 7 files changed, 552 insertions(+), 9 deletions(-)
+ create mode 100644 src/engine/theme/css.test.ts
+ create mode 100644 src/engine/theme/css.ts
+
+diff --git a/src/engine/storage/settings-schema.ts b/src/engine/storage/settings-schema.ts
+index 372f029a..6c4fd109 100644
+--- a/src/engine/storage/settings-schema.ts
++++ b/src/engine/storage/settings-schema.ts
+@@ -6,6 +6,7 @@ import { defineSetting, type SettingDef } from './settings';
+ import { DEFAULT_SHORTCUTS, type Shortcut, type ShortcutAction } from './shortcuts-schema';
+ import type { StoredTrack } from './stored';
+ import type { ThemeSpec } from '@/engine/theme/model';
++import { normalizeSavedCssThemes, type SavedCssTheme } from '@/engine/theme/css';
+ 
+ const flag = (key: string, fallback: boolean | (() => boolean), legacyKey?: string) =>
+     defineSetting({ key, codec: bool, fallback, legacyKey });
+@@ -189,6 +190,13 @@ export const PORTABLE_SETTINGS = {
+         codec: json<ThemeSpec[]>(),
+         fallback: [],
+     }),
++    themeCss: text('monochrome-theme-css', ''),
++    cssThemes: defineSetting<SavedCssTheme[]>({
++        key: 'monochrome-css-themes',
++        codec: json<SavedCssTheme[]>(),
++        fallback: [],
++        normalize: normalizeSavedCssThemes,
++    }),
+     fullscreenCoverNoRound: flag('fullscreen-cover-no-round', true),
+     fullscreenCoverTilt: flag('fullscreen-cover-vanilla-tilt', true),
+     fullscreenCoverTiltDistance: number('fullscreen-cover-tilt-distance', 10),
+diff --git a/src/engine/theme/css.test.ts b/src/engine/theme/css.test.ts
+new file mode 100644
+index 00000000..abd610f6
+--- /dev/null
++++ b/src/engine/theme/css.test.ts
+@@ -0,0 +1,132 @@
++import { describe, expect, test } from 'vitest';
++import {
++    CSS_THEME_ALIASES,
++    MAX_CSS_THEME_BYTES,
++    cssThemeStylesheet,
++    normalizeSavedCssThemes,
++    parseCssColor,
++    parseCssTheme,
++    parseCssVariables,
++} from './css';
++
++const guideCss = `/* Example theme from THEME_GUIDE.md */
++:root {
++    --background: #0a0a0a;
++    --foreground: #ededed;
++    --card: #1a1a1a;
++    --card-foreground: #ededed;
++    --border: #2a2a2a;
++    --primary: #3b82f6;
++    --primary-foreground: #ffffff;
++    --secondary: #2a2a2a;
++    --secondary-foreground: #ededed;
++    --muted: #2a2a2a;
++    --muted-foreground: #a0a0a0;
++    --highlight: #3b82f6;
++    --ring: #3b82f6;
++    --radius: 0px;
++    --font-family: 'Inter', sans-serif;
++}`;
++
++describe('CSS theme import', () => {
++    test('maps THEME_GUIDE variables to a desktop ThemeSpec', () => {
++        const parsed = parseCssTheme(guideCss, 'My Theme.css');
++        expect(parsed).not.toBeNull();
++        expect(parsed!.spec.name).toBe('My Theme');
++        expect(parsed!.spec.scheme).toBe('dark');
++        expect(parsed!.spec.colors.background).toBe('#0a0a0a');
++        expect(parsed!.spec.colors.text).toBe('#ededed');
++        expect(parsed!.spec.colors.surface).toBe('#1a1a1a');
++        expect(parsed!.spec.colors.surface2).toBe('#2a2a2a');
++        expect(parsed!.spec.colors.surface3).toBe('#2a2a2a');
++        expect(parsed!.spec.colors.border).toBe('#2a2a2a');
++        expect(parsed!.spec.colors.muted).toBe('#a0a0a0');
++        expect(parsed!.spec.colors.accent).toBe('#3b82f6');
++        expect(parsed!.spec.colors.onAccent).toBe('#ffffff');
++        expect(parsed!.spec.scale.radius).toBe(0);
++        expect(parsed!.spec.fonts.body).toBe('Inter');
++        expect(parsed!.css).toContain('--background: #0a0a0a');
++    });
++
++    test('parses hex, rgb/rgba and hsl colors', () => {
++        expect(parseCssColor('#abc')).toBe('#aabbcc');
++        expect(parseCssColor('#3b82f6ff')).toBe('#3b82f6');
++        expect(parseCssColor('rgb(59, 130, 246)')).toBe('#3b82f6');
++        expect(parseCssColor('rgba(59 130 246 / 50%)')).toBe('#3b82f6');
++        expect(parseCssColor('rgb(100%, 0%, 0%)')).toBe('#ff0000');
++        expect(parseCssColor('hsl(0, 100%, 50%)')).toBe('#ff0000');
++        expect(parseCssColor('hsl(217.2deg 91.2% 59.8%)')).toBe('#3b82f6');
++        expect(parseCssColor('not a color')).toBeNull();
++    });
++
++    test('detects light themes, derives missing colors and parses radius units', () => {
++        const parsed = parseCssTheme(
++            ':root { --background: #ffffff; --foreground: #111111; --primary: hsl(0, 100%, 50%); --radius: 1rem; }',
++            'Paper.css'
++        );
++        expect(parsed).not.toBeNull();
++        expect(parsed!.spec.scheme).toBe('light');
++        expect(parsed!.spec.colors.accent).toBe('#ff0000');
++        expect(parsed!.spec.scale.radius).toBe(2);
++        expect(parsed!.spec.colors.surface).toMatch(/^#[0-9a-f]{6}$/);
++    });
++
++    test('also accepts desktop v2 variable names and rgb triplets', () => {
++        const parsed = parseCssTheme(
++            ':root { --color-bg: #101010; --color-fg: #f0f0f0; --color-surface: #181818; --accent-rgb: 59 130 246; }',
++            'v2.css'
++        );
++        expect(parsed).not.toBeNull();
++        expect(parsed!.spec.colors.background).toBe('#101010');
++        expect(parsed!.spec.colors.text).toBe('#f0f0f0');
++        expect(parsed!.spec.colors.surface).toBe('#181818');
++        expect(parsed!.spec.colors.accent).toBe('#3b82f6');
++    });
++
++    test('ignores commented-out variables and keeps the last declaration', () => {
++        const css = `:root {
++            /* --background: #ff0000; */
++            --background: #111111;
++            --background: #222222;
++            --primary: rgb(10, 20, 30) !important;
++        }`;
++        expect(parseCssVariables(css)).toMatchObject({
++            '--background': '#222222',
++            '--primary': 'rgb(10, 20, 30)',
++        });
++        expect(parseCssTheme(css, 'x.css')!.spec.colors.background).toBe('#222222');
++    });
++
++    test('accepts rule-only CSS and rejects empty or non-CSS input', () => {
++        const tweak = parseCssTheme('body { letter-spacing: 0.02em; }', 'tweak.css');
++        expect(tweak).not.toBeNull();
++        expect(tweak!.spec.name).toBe('tweak');
++        expect(tweak!.css).toContain('letter-spacing');
++        expect(parseCssTheme('', 'x.css')).toBeNull();
++        expect(parseCssTheme('just some text', 'x.css')).toBeNull();
++        expect(parseCssTheme('<script>alert(1)</script>', 'x.css')).toBeNull();
++    });
++
++    test('builds the v2 alias preamble before the imported CSS', () => {
++        expect(CSS_THEME_ALIASES).toContain('--background: var(--color-bg)');
++        expect(CSS_THEME_ALIASES).toContain('--primary: var(--color-primary)');
++        expect(cssThemeStylesheet('body { color: var(--foreground); }')).toBe(
++            `${CSS_THEME_ALIASES}\nbody { color: var(--foreground); }`
++        );
++    });
++
++    test('normalizes saved CSS themes and caps their size', () => {
++        const huge = 'a'.repeat(MAX_CSS_THEME_BYTES + 50);
++        const saved = normalizeSavedCssThemes([
++            null,
++            { id: 'a', name: 'Night', css: ':root { --background: #000; }' },
++            { id: 'a', name: 'Duplicate', css: ':root {}' },
++            { name: 'No id', css: ':root {}' },
++            { id: 'empty', name: 'Empty', css: '   ' },
++            { id: 'big', name: 'Big', css: huge },
++        ]);
++        expect(saved.map((item) => item.name)).toEqual(['Night', 'No id', 'Big']);
++        expect(saved[2]!.css).toHaveLength(MAX_CSS_THEME_BYTES);
++        expect(normalizeSavedCssThemes('bad')).toEqual([]);
++    });
++});
+diff --git a/src/engine/theme/css.ts b/src/engine/theme/css.ts
+new file mode 100644
+index 00000000..e7145cc8
+--- /dev/null
++++ b/src/engine/theme/css.ts
+@@ -0,0 +1,290 @@
++import { cleanFont, luminance, normalizeHex, validateTheme, type ColorKey, type ThemeSpec } from './model';
++
++export const MAX_CSS_THEME_BYTES = 200_000;
++
++export interface SavedCssTheme {
++    id: string;
++    name: string;
++    css: string;
++}
++
++export interface ParsedCssTheme {
++    spec: ThemeSpec;
++    css: string;
++}
++
++const clampByte = (value: number) => Math.max(0, Math.min(255, Math.round(value)));
++const hexByte = (value: number) => clampByte(value).toString(16).padStart(2, '0');
++const rgbHex = (r: number, g: number, b: number) => `#${hexByte(r)}${hexByte(g)}${hexByte(b)}`;
++
++const parseChannel = (raw: string | undefined): number | null => {
++    if (!raw) return null;
++    const value = raw.trim();
++    if (!value) return null;
++    if (value.endsWith('%')) {
++        const n = Number(value.slice(0, -1));
++        return Number.isFinite(n) ? (n / 100) * 255 : null;
++    }
++    const n = Number(value);
++    return Number.isFinite(n) ? n : null;
++};
++
++const parseHue = (raw: string | undefined): number | null => {
++    if (!raw) return null;
++    const match = /^(-?\d*\.?\d+)(deg|rad|grad|turn)?$/i.exec(raw.trim());
++    if (!match) return null;
++    const value = Number(match[1]);
++    if (!Number.isFinite(value)) return null;
++    switch (match[2]?.toLowerCase()) {
++        case 'rad':
++            return (value * 180) / Math.PI;
++        case 'grad':
++            return value * 0.9;
++        case 'turn':
++            return value * 360;
++        default:
++            return value;
++    }
++};
++
++const parseFraction = (raw: string | undefined): number | null => {
++    if (!raw) return null;
++    const match = /^(-?\d*\.?\d+)(%)?$/.exec(raw.trim());
++    if (!match) return null;
++    const value = Number(match[1]);
++    if (!Number.isFinite(value)) return null;
++    return match[2] ? value / 100 : value;
++};
++
++const hslToHex = (hue: number, saturation: number, lightness: number): string => {
++    const h = ((((hue % 360) + 360) % 360) / 360) * 1;
++    const s = Math.min(1, Math.max(0, saturation));
++    const l = Math.min(1, Math.max(0, lightness));
++    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
++    const p = 2 * l - q;
++    const channel = (t: number) => {
++        let x = t;
++        if (x < 0) x += 1;
++        if (x > 1) x -= 1;
++        if (x < 1 / 6) return p + (q - p) * 6 * x;
++        if (x < 1 / 2) return q;
++        if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
++        return p;
++    };
++    return rgbHex(channel(h + 1 / 3) * 255, channel(h) * 255, channel(h - 1 / 3) * 255);
++};
++
++export const parseCssColor = (raw: string): string | null => {
++    if (typeof raw !== 'string') return null;
++    const value = raw
++        .trim()
++        .replace(/\s*!important\s*$/i, '')
++        .trim();
++    if (!value) return null;
++    const hex = normalizeHex(value);
++    if (hex) return hex;
++    const hex8 = /^#([0-9a-f]{8})$/i.exec(value);
++    if (hex8?.[1]) return normalizeHex(`#${hex8[1].slice(0, 6)}`);
++
++    const rgb = /^rgba?\(\s*([^)]+)\)$/i.exec(value);
++    if (rgb?.[1]) {
++        const parts = rgb[1].replace(/[/,]/g, ' ').trim().split(/\s+/).filter(Boolean);
++        if (parts.length < 3) return null;
++        const r = parseChannel(parts[0]);
++        const g = parseChannel(parts[1]);
++        const b = parseChannel(parts[2]);
++        if (r === null || g === null || b === null) return null;
++        return rgbHex(r, g, b);
++    }
++
++    const hsl = /^hsla?\(\s*([^)]+)\)$/i.exec(value);
++    if (hsl?.[1]) {
++        const parts = hsl[1].replace(/[/,]/g, ' ').trim().split(/\s+/).filter(Boolean);
++        if (parts.length < 3) return null;
++        const hue = parseHue(parts[0]);
++        const saturation = parseFraction(parts[1]);
++        const lightness = parseFraction(parts[2]);
++        if (hue === null || saturation === null || lightness === null) return null;
++        return hslToHex(hue, saturation, lightness);
++    }
++    return null;
++};
++
++export const resolveCssColor = (raw: string): string | null => {
++    if (typeof raw !== 'string' || /var\(/i.test(raw)) return null;
++    const parsed = parseCssColor(raw);
++    if (parsed) return parsed;
++    if (typeof document === 'undefined' || !document.body) return null;
++    const probe = document.createElement('span');
++    probe.style.position = 'absolute';
++    probe.style.visibility = 'hidden';
++    probe.style.color = raw.trim();
++    if (!probe.style.color) return null;
++    document.body.appendChild(probe);
++    const computed = getComputedStyle(probe).color;
++    probe.remove();
++    return parseCssColor(computed);
++};
++
++const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '');
++
++export const parseCssVariables = (css: string): Record<string, string> => {
++    const vars: Record<string, string> = {};
++    for (const match of stripComments(css).matchAll(/(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+)/g)) {
++        const name = match[1];
++        const raw = match[2];
++        if (!name || !raw) continue;
++        const value = raw.replace(/\s*!important\s*$/i, '').trim();
++        if (value) vars[name] = value;
++    }
++    return vars;
++};
++
++const getVar = (vars: Record<string, string>, name: string): string | undefined => {
++    if (vars[name]) return vars[name];
++    const lower = name.toLowerCase();
++    const found = Object.keys(vars).find((key) => key.toLowerCase() === lower);
++    return found ? vars[found] : undefined;
++};
++
++const firstFont = (value: string | undefined): string => {
++    if (!value) return '';
++    const first = value.split(',')[0]?.trim() ?? '';
++    return cleanFont(first.replace(/^['"]|['"]$/g, ''));
++};
++
++const parseRadius = (value: string | undefined): number | undefined => {
++    if (!value) return undefined;
++    const match = /^(-?\d*\.?\d+)\s*(px|rem|em)?$/i.exec(value.trim());
++    if (!match) return undefined;
++    const n = Number(match[1]);
++    if (!Number.isFinite(n)) return undefined;
++    const unit = match[2]?.toLowerCase();
++    const px = unit === 'rem' || unit === 'em' ? n * 16 : n;
++    return Math.round(Math.min(2.5, Math.max(0, px / 8)) * 100) / 100;
++};
++
++const fileNameOf = (input: string): string => {
++    const base = input
++        .replace(/^.*[\\/]/, '')
++        .replace(/\.css$/i, '')
++        .trim();
++    return base || 'CSS theme';
++};
++
++export const parseCssTheme = (
++    input: string,
++    fileName: string,
++    resolveColor: (value: string) => string | null = resolveCssColor
++): ParsedCssTheme | null => {
++    if (typeof input !== 'string') return null;
++    const css = input.replace(/^\uFEFF/, '').trim();
++    if (!css) return null;
++    if (/<\s*(?:script|html|style)\b/i.test(css)) return null;
++    if (!/[{}]/.test(css)) return null;
++
++    const vars = parseCssVariables(css);
++    const raw = (name: string) => getVar(vars, name);
++    const color = (...names: string[]): string | undefined => {
++        for (const name of names) {
++            const value = raw(name);
++            if (!value) continue;
++            const parsed = resolveColor(value);
++            if (parsed) return parsed;
++        }
++        return undefined;
++    };
++
++    const background = color('--background', '--color-bg');
++    const colors: Partial<Record<ColorKey, string>> = {};
++    const set = (key: ColorKey, value: string | undefined) => {
++        if (value) colors[key] = value;
++    };
++    const triplet = (value: string | undefined): string | undefined => {
++        if (!value) return undefined;
++        const parts = value.replace(/,/g, ' ').trim().split(/\s+/);
++        if (parts.length < 3) return undefined;
++        const [r, g, b] = parts.map((part) => Number(part));
++        if (r === undefined || g === undefined || b === undefined) return undefined;
++        if (![r, g, b].every(Number.isFinite)) return undefined;
++        return rgbHex(r, g, b);
++    };
++    set('background', background);
++    set('text', color('--foreground', '--card-foreground', '--color-fg'));
++    set('surface', color('--card', '--color-surface'));
++    set('surface2', color('--secondary', '--color-surface-2'));
++    set('surface3', color('--muted', '--color-surface-3'));
++    set('border', color('--border', '--color-border'));
++    set('muted', color('--muted-foreground', '--color-muted'));
++    set(
++        'accent',
++        color('--primary', '--highlight', '--color-primary') ?? triplet(raw('--accent-rgb') ?? raw('--highlight-rgb'))
++    );
++    set('onAccent', color('--primary-foreground', '--color-on-primary', '--custom-on-primary'));
++    set('danger', color('--danger', '--destructive', '--color-danger'));
++
++    const scheme = background
++        ? luminance(background) > 0.4
++            ? 'light'
++            : 'dark'
++        : /color-scheme\s*:\s*light\b/i.test(css)
++          ? 'light'
++          : 'dark';
++    const radius = parseRadius(raw('--radius'));
++    const font = firstFont(raw('--font-family'));
++
++    const spec = validateTheme({
++        name: fileNameOf(fileName),
++        scheme,
++        colors,
++        ...(font ? { fonts: { body: font } } : {}),
++        ...(radius !== undefined ? { scale: { radius } } : {}),
++    });
++    return { spec, css };
++};
++
++export const normalizeSavedCssThemes = (input: unknown): SavedCssTheme[] => {
++    if (!Array.isArray(input)) return [];
++    const themes: SavedCssTheme[] = [];
++    const seen = new Set<string>();
++    for (const raw of input) {
++        if (!raw || typeof raw !== 'object') continue;
++        const record = raw as Record<string, unknown>;
++        const css = typeof record.css === 'string' ? record.css.slice(0, MAX_CSS_THEME_BYTES).trim() : '';
++        if (!css) continue;
++        const name =
++            typeof record.name === 'string' && record.name.trim()
++                ? record.name.replace(/[<>]/g, '').trim().slice(0, 40)
++                : 'CSS theme';
++        const id =
++            typeof record.id === 'string' && record.id.trim()
++                ? record.id.trim().slice(0, 80)
++                : `css-${themes.length}-${name.toLowerCase().replace(/\s+/g, '-')}`;
++        if (seen.has(id)) continue;
++        seen.add(id);
++        themes.push({ id, name, css });
++        if (themes.length >= 50) break;
++    }
++    return themes;
++};
++
++export const CSS_THEME_ALIASES = `:root {
++    --background: var(--color-bg);
++    --foreground: var(--color-fg);
++    --card: var(--color-surface);
++    --card-foreground: var(--color-fg);
++    --border: var(--color-border);
++    --primary: var(--color-primary);
++    --primary-foreground: var(--color-on-primary);
++    --secondary: var(--color-surface-2);
++    --secondary-foreground: var(--color-fg);
++    --muted: var(--color-surface-3);
++    --muted-foreground: var(--color-muted);
++    --highlight: var(--color-primary);
++    --highlight-rgb: var(--accent-rgb);
++    --ring: var(--color-primary);
++    --font-family: var(--theme-font, var(--font-sans));
++    --radius: calc(8px * var(--theme-radius, 1));
++}`;
++
++export const cssThemeStylesheet = (css: string): string => `${CSS_THEME_ALIASES}\n${css}`;
+diff --git a/src/features/settings/panels/ThemePicker.module.css b/src/features/settings/panels/ThemePicker.module.css
+index e2a7c467..3652bdaa 100644
+--- a/src/features/settings/panels/ThemePicker.module.css
++++ b/src/features/settings/panels/ThemePicker.module.css
+@@ -207,3 +207,7 @@
+ .searchRow > :first-child {
+     flex: 1;
+ }
++
++.fileInput {
++    display: none;
++}
+diff --git a/src/features/settings/panels/ThemePicker.tsx b/src/features/settings/panels/ThemePicker.tsx
+index 5a26ca86..88545c5a 100644
+--- a/src/features/settings/panels/ThemePicker.tsx
++++ b/src/features/settings/panels/ThemePicker.tsx
+@@ -1,8 +1,9 @@
+-import { useState } from 'react';
++import { useRef, useState, type ChangeEvent } from 'react';
+ import { useTranslation } from 'react-i18next';
+-import { Check, Download, Save, Search, Trash2, UploadCloud } from 'lucide-react';
++import { Check, Download, Save, Search, Trash2, Upload, UploadCloud } from 'lucide-react';
+ import type { MessageKey } from '@/i18n/keys';
+ import { THEMES } from '@/engine/storage/settings-schema';
++import { MAX_CSS_THEME_BYTES, parseCssTheme, type SavedCssTheme } from '@/engine/theme/css';
+ import {
+     CARD_SIZES,
+     COLOR_KEYS,
+@@ -442,17 +443,61 @@ export function ThemePicker() {
+     const { t } = useTranslation();
+     const [active, setTheme] = useSettingState('theme');
+     const [, setSpec] = useSettingState('themeSpec');
++    const [themeCss, setThemeCss] = useSettingState('themeCss');
++    const [cssThemes, setCssThemes] = useSettingState('cssThemes');
+     const [saved, setSaved] = useSettingState('savedThemes');
+     const spec = useActiveThemeSpec();
+     const custom = active === 'custom';
+     const signedIn = useAuth((state) => state.user !== null);
+     const [publishing, setPublishing] = useState(false);
+     const [version, setVersion] = useState(0);
++    const cssInput = useRef<HTMLInputElement>(null);
+ 
+     const apply = (next: ThemeSpec) => {
+         setSpec(validateTheme(next));
++        setThemeCss('');
+         setTheme('custom');
+     };
++    const applyCssTheme = (item: SavedCssTheme) => {
++        const parsed = parseCssTheme(item.css, item.name);
++        if (!parsed) {
++            toast.error(t(key('importFailed')));
++            return;
++        }
++        setSpec(parsed.spec);
++        setThemeCss(item.css);
++        setTheme('custom');
++    };
++    const importCss = async (event: ChangeEvent<HTMLInputElement>) => {
++        const file = event.target.files?.[0];
++        event.target.value = '';
++        if (!file) return;
++        if (file.size > MAX_CSS_THEME_BYTES) {
++            toast.error(t(key('importTooLarge')));
++            return;
++        }
++        let css: string;
++        try {
++            css = await file.text();
++        } catch {
++            toast.error(t(key('importFailed')));
++            return;
++        }
++        const parsed = parseCssTheme(css, file.name);
++        if (!parsed) {
++            toast.error(t(key('importFailed')));
++            return;
++        }
++        const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `css-${Date.now()}`;
++        const item: SavedCssTheme = { id, name: parsed.spec.name, css: parsed.css };
++        setCssThemes(
++            [item, ...cssThemes.filter((other) => other.name.toLowerCase() !== item.name.toLowerCase())].slice(0, 50)
++        );
++        setSpec(parsed.spec);
++        setThemeCss(parsed.css);
++        setTheme('custom');
++        toast.success(t(key('imported'), { name: item.name }));
++    };
+     const save = (next: ThemeSpec) => {
+         const list = saved.filter((item) => item.name !== next.name);
+         setSaved([validateTheme(next), ...list].slice(0, 50));
+@@ -487,13 +532,53 @@ export function ThemePicker() {
+                 ))}
+             </div>
+ 
++            <div className={styles.actions}>
++                <Button size="sm" onClick={() => cssInput.current?.click()} icon={<Upload size={14} />}>
++                    {t(key('importCss'))}
++                </Button>
++                <input
++                    ref={cssInput}
++                    type="file"
++                    accept=".css,text/css"
++                    className={styles.fileInput}
++                    onChange={(event) => void importCss(event)}
++                />
++            </div>
++            <p className={styles.hint}>{t(key('importCssHint'))}</p>
++
++            {cssThemes.length > 0 && (
++                <>
++                    <h4 className={styles.heading}>{t(key('cssThemes'))}</h4>
++                    <div className={styles.cards}>
++                        {cssThemes.map((item) => {
++                            const itemSpec =
++                                parseCssTheme(item.css, item.name)?.spec ?? validateTheme({ name: item.name });
++                            const itemActive = custom && themeCss === item.css;
++                            return (
++                                <ThemeCard
++                                    key={item.id}
++                                    spec={itemSpec}
++                                    active={itemActive}
++                                    onApply={() => applyCssTheme(item)}
++                                    onDelete={() => {
++                                        setCssThemes(cssThemes.filter((other) => other.id !== item.id));
++                                        if (itemActive) setThemeCss('');
++                                    }}
++                                    deleteLabel={t(key('delete'))}
++                                />
++                            );
++                        })}
++                    </div>
++                </>
++            )}
++
+             <h4 className={styles.heading}>{t(key('gallery'))}</h4>
+             <div className={styles.cards}>
+                 {THEME_PRESETS.map((preset) => (
+                     <ThemeCard
+                         key={preset.name}
+                         spec={preset}
+-                        active={custom && sameTheme(preset, spec)}
++                        active={custom && !themeCss && sameTheme(preset, spec)}
+                         onApply={() => apply(preset)}
+                     />
+                 ))}
+@@ -507,7 +592,7 @@ export function ThemePicker() {
+                             <ThemeCard
+                                 key={item.name}
+                                 spec={validateTheme(item)}
+-                                active={custom && sameTheme(validateTheme(item), spec)}
++                                active={custom && !themeCss && sameTheme(validateTheme(item), spec)}
+                                 onApply={() => apply(item)}
+                                 onDelete={() => setSaved(saved.filter((other) => other !== item))}
+                             />
+@@ -537,7 +622,13 @@ export function ThemePicker() {
+                                 {t(key('signInToPublish'))}
+                             </ButtonLink>
+                         )}
+-                        <Button size="sm" onClick={() => setSpec(null)}>
++                        <Button
++                            size="sm"
++                            onClick={() => {
++                                setSpec(null);
++                                setThemeCss('');
++                            }}
++                        >
+                             {t('common.actions.reset')}
+                         </Button>
+                     </div>
+@@ -545,7 +636,7 @@ export function ThemePicker() {
+             )}
+ 
+             <Community
+-                active={custom ? spec : null}
++                active={custom && !themeCss ? spec : null}
+                 version={version}
+                 onApply={(next) => {
+                     save(next);
+@@ -555,7 +646,7 @@ export function ThemePicker() {
+             {signedIn && (
+                 <Published
+                     version={version}
+-                    active={custom ? spec : null}
++                    active={custom && !themeCss ? spec : null}
+                     onApply={apply}
+                     onChange={() => setVersion((v) => v + 1)}
+                 />
+diff --git a/src/features/theme/theme.ts b/src/features/theme/theme.ts
+index 733b7b1e..5e1c3004 100644
+--- a/src/features/theme/theme.ts
++++ b/src/features/theme/theme.ts
+@@ -1,5 +1,6 @@
+ import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+ import { DEFAULT_CUSTOM_THEME, type CustomTheme, type Theme } from '@/engine/storage/settings-schema';
++import { cssThemeStylesheet } from '@/engine/theme/css';
+ import {
+     googleFontStylesheet,
+     luminance,
+@@ -148,13 +149,24 @@ export const useResolvedTheme = (): { theme: Exclude<Theme, 'system'>; light: bo
+ export const useThemeSync = (): void => {
+     const { theme } = useResolvedTheme();
+     const spec = useActiveThemeSpec();
++    const css = useSetting('themeCss');
+ 
+     useLayoutEffect(() => {
+         const root = document.documentElement;
+         root.setAttribute('data-theme', theme);
+         const cleanup = theme === 'custom' ? applyThemeSpec(spec) : null;
++        let cssTag: HTMLStyleElement | null = null;
++        if (theme === 'custom' && css.trim()) {
++            cssTag = document.createElement('style');
++            cssTag.dataset.themeCss = '';
++            cssTag.textContent = cssThemeStylesheet(css);
++            document.head.append(cssTag);
++        }
+         const background = getComputedStyle(root).getPropertyValue('--color-bg').trim();
+         document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
+-        return () => cleanup?.();
+-    }, [theme, spec]);
++        return () => {
++            cleanup?.();
++            cssTag?.remove();
++        };
++    }, [theme, spec, css]);
+ };
+diff --git a/src/i18n/locales/en/settings.json b/src/i18n/locales/en/settings.json
+index 17fd8ad1..a8bad9f2 100644
+--- a/src/i18n/locales/en/settings.json
++++ b/src/i18n/locales/en/settings.json
+@@ -45,6 +45,12 @@
+                 "mine": "My themes",
+                 "save": "Save to my themes",
+                 "delete": "Delete theme",
++                "importCss": "Import CSS theme",
++                "importCssHint": "Load a .css theme file using the variables from THEME_GUIDE.md",
++                "cssThemes": "Imported CSS themes",
++                "imported": "Imported {{name}}",
++                "importFailed": "Couldn't import that CSS file",
++                "importTooLarge": "That CSS file is too large (max 200 KB)",
+                 "name": "Name",
+                 "author": "Author",
+                 "scheme": "Mode",
+-- 
+2.42.0.windows.2
+

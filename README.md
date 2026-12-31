@@ -21,6 +21,7 @@ Everything here is plain **PowerShell + Git + GitHub**. No OpenCode-specific too
   - Phone sync panel (`DesktopSyncPanel.tsx`, engine `desktop/localSync.ts`).
   - Streaming stall recovery (faster mid-play retry).
   - Per-song **Audio Source → Downloaded** option plays the offline-downloaded copy even when online (stored as `offline` in per-track source choices; Automatic also uses the saved copy when available).
+  - **Import CSS theme** button in Appearance → Theme loads a `.css` file (THEME_GUIDE.md variables like `--background`, `--card`, `--primary`, `--radius`, `--font-family`, plus desktop `--color-*` names), maps it into the custom theme, injects the raw CSS overrides, saves it under **Imported CSS themes** for reuse/deletion, and persists across restarts.
 - **Build tweak**: `src-tauri/tauri.conf.json` runs `cd web && npm run build:tauri` instead of `bun` (bun isn't available here).
 
 ### iPhone app (`monochromeMOBILE`, branch `desktop-local-sync`)
@@ -204,8 +205,9 @@ If the local mobile clone is shallow and history is missing: `git fetch --unshal
 6. If downloads fail on some tracks, check Downloads tab error text (`No stream available (404)` means the streaming service has no source, not a build bug).
 7. Offline scrobbling: with Last.fm connected and enabled, play a downloaded track in airplane mode past the scrobble threshold, confirm **Settings → Scrobbling** shows **Waiting to send**, then reconnect (or foreground the app) and confirm the queue clears and Last.fm shows the track at the original play time.
 8. Dynamic colors: play a colorful cover, open **Settings → Appearance** and toggle **Dynamic colors** off/on; the full player backdrop wash, play button, seek bar, liked heart/active toggles, mini player, track rows and album page tint should switch between the artwork color and the theme/picked accent.
-9. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
-10. Regenerate patches (§7) and update `STATE.md`.
+9. CSS theme import: **Settings → Appearance → Theme → Import CSS theme**, choose a `.css` file using THEME_GUIDE.md variables; colors/font/radius apply, the file appears under **Imported CSS themes**, and survives an app restart.
+10. Install new IPA over old app with same Apple ID; verify data preserved and **Settings → Updates** shows new version/build.
+11. Regenerate patches (§7) and update `STATE.md`.
 
 ---
 

@@ -150,7 +150,7 @@ function Update-ToolkitDocs {
         $text = [regex]::Replace($text, '(?m)^\| `desktop-outer/` \|.*$', $outerRow)
         $text = [regex]::Replace($text, '(?m)^\| `web-v2/` \|.*$', $webRow)
         $tipsNote = '- Upstream tips: run `scripts\status.ps1`. Desktop custom bases above were refreshed on {0}; rebase custom branches onto newer upstream tips before applying these patches blindly.' -f $today
-        $text = [regex]::Replace($text, '(?m)^(?:- )?Upstream tips .*$', $tipsNote)
+        $text = [regex]::Replace($text, '(?m)^(?:- )?Upstream tips.*$', $tipsNote)
         Set-Content -Path $patchReadme -Value $text -NoNewline -Encoding UTF8
     }
 

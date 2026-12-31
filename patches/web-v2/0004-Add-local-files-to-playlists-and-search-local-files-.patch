@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 16:27:12 +1100
-Subject: [PATCH 4/6] Add local files to playlists and search local files in
+Subject: [PATCH 4/7] Add local files to playlists and search local files in
  CSV imports
 
 Local tracks in Local Files and local albums now expose a track menu with play next, add to queue, add to playlist and track info. Playlists and the playback queue persist only a folder-relative localPath locator (no File/blob URLs) and re-attach the live local track when loaded or when the folder scan becomes ready. CSV playlist imports match rows against scanned local files first, including a title fallback for untagged files, before falling back to the online catalog.
@@ -958,10 +958,10 @@ index c8ea44f5..129ae73d 100644
      );
  
 diff --git a/src/features/player/NowPlaying.tsx b/src/features/player/NowPlaying.tsx
-index d3f747e3..e4b2bfa3 100644
+index 731b7744..5475cc1e 100644
 --- a/src/features/player/NowPlaying.tsx
 +++ b/src/features/player/NowPlaying.tsx
-@@ -120,7 +120,7 @@ function MediaSection({ track, cover, className, controlsClassName, idle, onExit
+@@ -122,7 +122,7 @@ function MediaSection({ track, cover, className, controlsClassName, idle, onExit
              <div className={clsx(styles.controls, controlsClassName)} data-idle-hold="">
                  <SeekBar />
                  <div className={styles.buttons}>
