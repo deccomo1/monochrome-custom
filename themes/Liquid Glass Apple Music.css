@@ -3,10 +3,17 @@
    Monochrome Desktop theme — import via Settings → Appearance → Theme →
    Import CSS theme.
 
-   The glass uses the app's bundled inline SVG displacement filters
-   (#liquid-glass, #liquid-glass-soft, #liquid-glass-strong) so the backdrop
-   visibly bends at the rim of each pane. The blur/saturate declaration in
-   front of each refraction declaration is the non-Chromium fallback.
+   The app extracts a two-tone palette from the current song cover and exposes
+   it as --cover-accent-rgb, --cover-accent-2-rgb and --cover-on-accent
+   (Settings → Appearance → Dynamic Colors). Every tint, rim and accent below
+   follows that palette.
+
+   Glass surfaces opt into the app's size-aware refraction runtime through
+   --liquid-glass-targets. For each matched element the runtime builds a
+   rounded-rect SDF + Snell-refracted bevel map at its exact size and swaps
+   the url(#liquid-glass…) reference below for that per-element filter. The
+   blur/saturate declaration in front of each refraction declaration is the
+   fallback for browsers without CSS SVG-filter backdrops.
    ========================================================================== */
 
 :root {
@@ -27,113 +34,55 @@
     --highlight: #ff375f;
     --ring: #ff375f;
     --radius: 16px;
-    --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;
+    --font-family: 'SF Pro Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 
-    /* Internal glass palette */
+    /* Internal glass palette — falls back to Apple Music pink until a cover is sampled */
     --lg-ink: 245, 245, 247;
     --lg-rim: 255, 255, 255;
-    --lg-accent: 250, 45, 72;
-    --lg-pink: 255, 55, 95;
-    --lg-indigo: 94, 92, 230;
+    --lg-accent: var(--cover-accent-rgb, 250 45 72);
+    --lg-accent-2: var(--cover-accent-2-rgb, 255 55 95);
+    --lg-on-accent: var(--cover-on-accent, #ffffff);
+
+    /* Selector list read by the liquid-glass runtime (src/features/theme/liquidGlass.ts) */
+    --liquid-glass-targets: main + div, aside[aria-hidden='false'], main > header[data-scrolled],
+        main > header form[role='search'] + div, [role='dialog'], [role='menu'], [class*='_popup_'];
 }
 
 :root[data-theme='custom'] {
+    --accent-rgb: var(--cover-accent-rgb, 250 45 72);
+    --color-on-primary: var(--cover-on-accent, #ffffff);
     --font-display: 'SF Pro Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
 
-/* --------------------------------------------------------------------------
-   Ambient Apple Music backdrop
-   Colour washes and a few soft light beads sit behind the shell so the glass
-   has something to bend. The main wash follows the album/page accent.
-   -------------------------------------------------------------------------- */
-
-html,
-body {
-    background-color: #07070c !important;
-}
-
-body {
-    background:
-        radial-gradient(46% 68% at 0% 16%, rgb(var(--accent-rgb, 250 45 72) / 0.5) 0%, transparent 72%),
-        radial-gradient(38% 52% at 100% 8%, rgba(var(--lg-pink), 0.26) 0%, transparent 72%),
-        radial-gradient(52% 62% at 94% 102%, rgba(var(--lg-indigo), 0.34) 0%, transparent 72%),
-        radial-gradient(42% 52% at 42% 112%, rgba(255, 159, 10, 0.12) 0%, transparent 72%),
-        linear-gradient(155deg, #0c0c15 0%, #07070c 54%, #0a0811 100%) !important;
-    background-attachment: fixed !important;
-}
-
-body::before {
-    position: fixed;
-    inset: -18%;
-    z-index: 0;
-    background:
-        radial-gradient(22% 30% at 12% 30%, rgba(255, 255, 255, 0.14), transparent 70%),
-        radial-gradient(30% 38% at 10% 28%, rgba(var(--lg-accent), 0.4), transparent 70%),
-        radial-gradient(26% 34% at 95% 22%, rgba(var(--lg-pink), 0.28), transparent 70%),
-        radial-gradient(34% 40% at 88% 88%, rgba(var(--lg-indigo), 0.3), transparent 70%),
-        radial-gradient(26% 32% at 52% 102%, rgba(255, 159, 10, 0.15), transparent 70%);
-    content: '';
-    filter: blur(30px) saturate(130%);
-    pointer-events: none;
-}
-
-/* Light beads sit on (and just past) the sidebar and player edges, so the
-   refractive glass rims visibly bend them as they cross the boundary. */
-body::after {
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    background:
-        radial-gradient(circle at calc(var(--sidebar-width) - 20px) 186px, rgba(255, 255, 255, 0.12) 0 13px, rgba(255, 255, 255, 0.34) 15px 17px, transparent 19px),
-        radial-gradient(circle at calc(var(--sidebar-width) - 2px) 420px, rgba(255, 255, 255, 0.07) 0 28px, rgba(255, 255, 255, 0.26) 30px 33px, transparent 36px),
-        radial-gradient(circle at calc(var(--sidebar-width) - 26px) 648px, rgba(255, 255, 255, 0.2) 0 9px, transparent 13px),
-        radial-gradient(circle at calc(var(--sidebar-width) - 8px) 792px, rgba(255, 255, 255, 0.08) 0 19px, rgba(255, 255, 255, 0.24) 21px 24px, transparent 27px),
-        radial-gradient(circle at 91% calc(100dvh - 62px), rgba(255, 255, 255, 0.08) 0 24px, rgba(255, 255, 255, 0.24) 26px 29px, transparent 32px),
-        radial-gradient(circle at 96% calc(100dvh - 136px), rgba(255, 255, 255, 0.22) 0 8px, transparent 12px);
-    content: '';
-    opacity: 0.85;
-    pointer-events: none;
-}
-
-#root {
-    position: relative;
-    z-index: 1;
-}
-
 ::selection {
-    background: rgba(var(--lg-accent), 0.5);
-    color: #fff;
+    background: rgb(var(--lg-accent));
+    color: var(--lg-on-accent);
 }
-
-/* --------------------------------------------------------------------------
-   Typography & scrolling
-   -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] :is(h1, h2, h3) {
     letter-spacing: -0.025em;
 }
 
 :root[data-theme='custom'] * {
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: rgb(var(--lg-accent) / 0.32) transparent;
 }
 
 /* --------------------------------------------------------------------------
-   Sidebar — floating frosted glass rail
+   Sidebar — tinted glass rail (its backdrop is the flat app surface)
    -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] aside[aria-label] {
-    border-inline-end: 1px solid rgba(var(--lg-rim), 0.14) !important;
-    background:
-        radial-gradient(130% 26% at 0% 0%, rgba(var(--lg-rim), 0.16), transparent 62%),
-        linear-gradient(165deg, rgba(34, 34, 47, 0.56), rgba(12, 12, 19, 0.5)) !important;
+    border: 1px solid rgba(var(--lg-rim), 0.14) !important;
+    background-color: rgba(12, 12, 19, 0.58) !important;
+    background-image:
+        radial-gradient(130% 24% at 0% 0%, rgba(var(--lg-rim), 0.16), transparent 62%),
+        radial-gradient(110% 46% at 0% 100%, rgb(var(--lg-accent) / 0.18), transparent 72%),
+        linear-gradient(165deg, rgb(var(--lg-accent) / 0.15) 0%, rgba(28, 28, 40, 0.28) 34%, transparent 72%),
+        radial-gradient(110% 36% at 100% 86%, rgb(var(--lg-accent-2) / 0.1), transparent 72%) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.34),
         inset -1px 0 0 rgba(var(--lg-rim), 0.05),
         18px 0 48px -20px rgba(0, 0, 0, 0.72) !important;
-    -webkit-backdrop-filter: blur(10px) saturate(170%);
-    backdrop-filter: blur(10px) saturate(170%);
-    -webkit-backdrop-filter: url(#liquid-glass) blur(3px) saturate(170%);
-    backdrop-filter: url(#liquid-glass) blur(3px) saturate(170%);
 }
 
 @media (min-width: 769px) {
@@ -141,7 +90,6 @@ body::after {
         height: calc(100dvh - 20px);
         margin-block: 10px;
         padding: 14px 10px 12px;
-        border-inline-start: 0;
         border-radius: 0 28px 28px 0;
     }
 }
@@ -162,13 +110,13 @@ body::after {
 }
 
 :root[data-theme='custom'] aside[aria-label] nav a[aria-current='page'] {
-    border: 1px solid rgba(var(--lg-rim), 0.18);
-    background: linear-gradient(135deg, rgba(var(--lg-accent), 0.94), rgba(var(--lg-pink), 0.76)) !important;
+    border: 1px solid rgb(var(--lg-rim) / 0.16);
+    background: rgb(var(--lg-accent)) !important;
     box-shadow:
-        inset 0 1px 0 rgba(var(--lg-rim), 0.42),
+        inset 0 1px 0 rgba(var(--lg-rim), 0.36),
         inset 0 -1px 0 rgba(0, 0, 0, 0.14),
-        0 10px 22px -10px rgba(var(--lg-accent), 0.72) !important;
-    color: #fff !important;
+        0 10px 22px -10px rgb(var(--lg-accent) / 0.65) !important;
+    color: var(--lg-on-accent) !important;
 }
 
 :root[data-theme='custom'] aside[aria-label] nav a:active {
@@ -181,25 +129,37 @@ body::after {
 }
 
 /* --------------------------------------------------------------------------
-   Header — glass toolbar when scrolled
+   Header — glass toolbar while scrolled
    -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] main > header::before {
-    bottom: 0 !important;
-    border-bottom: 1px solid rgba(var(--lg-rim), 0.08);
-    background: linear-gradient(180deg, rgba(16, 16, 24, 0.66), rgba(11, 11, 17, 0.4)) !important;
-    box-shadow: 0 18px 40px -28px rgba(0, 0, 0, 0.8);
+    display: none !important;
+}
+
+:root[data-theme='custom'] main > header[data-scrolled] {
+    --liquid-glass-bezel: 24px;
+    --liquid-glass-thickness: 20px;
+    --liquid-glass-strength: 0.95;
+    border-bottom: 1px solid rgba(var(--lg-rim), 0.09);
+    border-radius: 0 0 22px 22px;
+    background-color: rgba(12, 12, 19, 0.52) !important;
+    background-image:
+        linear-gradient(180deg, rgb(var(--lg-accent) / 0.13), transparent 58%),
+        linear-gradient(180deg, rgba(16, 16, 24, 0.55), rgba(11, 11, 17, 0.28)) !important;
+    box-shadow:
+        inset 0 -1px 0 rgba(var(--lg-rim), 0.07),
+        0 18px 40px -28px rgba(0, 0, 0, 0.8);
     -webkit-backdrop-filter: blur(8px) saturate(180%);
     backdrop-filter: blur(8px) saturate(180%);
     -webkit-backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%);
     backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%);
-    mask-image: none !important;
 }
 
 :root[data-theme='custom'] main > header input[type='search'] {
     border: 1px solid rgba(var(--lg-rim), 0.12) !important;
     border-radius: 999px !important;
-    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.11), rgba(var(--lg-rim), 0.055)) !important;
+    background-color: rgba(var(--lg-rim), 0.05) !important;
+    background-image: linear-gradient(180deg, rgba(var(--lg-rim), 0.09), rgba(var(--lg-rim), 0.03)) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.18),
         0 6px 20px -12px rgba(0, 0, 0, 0.55);
@@ -213,11 +173,11 @@ body::after {
 }
 
 :root[data-theme='custom'] main > header input[type='search']:focus {
-    border-color: rgba(var(--lg-pink), 0.62) !important;
-    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.15), rgba(var(--lg-rim), 0.075)) !important;
+    border-color: rgb(var(--lg-accent) / 0.68) !important;
+    background-image: linear-gradient(180deg, rgba(var(--lg-rim), 0.13), rgba(var(--lg-rim), 0.055)) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.22),
-        0 0 0 4px rgba(var(--lg-accent), 0.16);
+        0 0 0 4px rgb(var(--lg-accent) / 0.18);
 }
 
 :root[data-theme='custom'] main > header button {
@@ -225,7 +185,7 @@ body::after {
     transition:
         background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
         color 180ms cubic-bezier(0.23, 1, 0.32, 1),
-        transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+        transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 :root[data-theme='custom'] main > header button:hover:not(:disabled) {
@@ -239,17 +199,23 @@ body::after {
 
 /* Search suggestions dropdown */
 :root[data-theme='custom'] main > header form[role='search'] + div {
+    --liquid-glass-bezel: 24px;
+    --liquid-glass-thickness: 20px;
+    --liquid-glass-strength: 0.95;
     border-color: rgba(var(--lg-rim), 0.15) !important;
     border-top: 0 !important;
     border-radius: 0 0 24px 24px !important;
-    background:
+    background-color: rgba(15, 15, 23, 0.76) !important;
+    background-image:
         radial-gradient(120% 70% at 10% -20%, rgba(var(--lg-rim), 0.12), transparent 58%),
-        rgba(18, 18, 27, 0.86) !important;
+        linear-gradient(170deg, rgb(var(--lg-accent) / 0.14), transparent 58%) !important;
     box-shadow:
         inset 0 -1px 0 rgba(var(--lg-rim), 0.18),
         0 26px 60px -18px rgba(0, 0, 0, 0.75) !important;
-    -webkit-backdrop-filter: blur(18px) saturate(180%);
-    backdrop-filter: blur(18px) saturate(180%);
+    -webkit-backdrop-filter: blur(14px) saturate(180%);
+    backdrop-filter: blur(14px) saturate(180%);
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(9px) saturate(180%);
+    backdrop-filter: url(#liquid-glass-soft) blur(9px) saturate(180%);
 }
 
 :root[data-theme='custom'] main > header form[role='search']:has(+ div) input[type='search'] {
@@ -261,11 +227,16 @@ body::after {
    -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] main + div {
+    --liquid-glass-bezel: 36px;
+    --liquid-glass-thickness: 28px;
+    --liquid-glass-strength: 1.2;
     border: 1px solid rgba(var(--lg-rim), 0.16) !important;
     border-radius: 30px !important;
-    background:
+    background-color: rgba(12, 12, 19, 0.5) !important;
+    background-image:
         radial-gradient(120% 190% at 10% -45%, rgba(var(--lg-rim), 0.22), transparent 56%),
-        linear-gradient(180deg, rgba(36, 36, 50, 0.52), rgba(12, 12, 19, 0.46)) !important;
+        radial-gradient(85% 170% at 100% 130%, rgb(var(--lg-accent-2) / 0.2), transparent 58%),
+        linear-gradient(180deg, rgb(var(--lg-accent) / 0.17) 0%, rgba(16, 16, 24, 0.26) 42%, transparent 100%) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.46),
         inset 0 -1px 0 rgba(var(--lg-rim), 0.07),
@@ -282,14 +253,16 @@ body::after {
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: linear-gradient(
-        112deg,
-        rgba(var(--lg-rim), 0.2) 0%,
-        rgba(var(--lg-rim), 0.03) 22%,
-        transparent 46%,
-        rgba(var(--lg-rim), 0.06) 78%,
-        rgba(var(--lg-rim), 0.14) 100%
-    );
+    background:
+        radial-gradient(58% 190% at 9% -50%, rgba(var(--lg-rim), 0.28), transparent 60%),
+        linear-gradient(
+            112deg,
+            rgba(var(--lg-rim), 0.18) 0%,
+            rgba(var(--lg-rim), 0.02) 24%,
+            transparent 48%,
+            rgba(var(--lg-rim), 0.05) 78%,
+            rgba(var(--lg-rim), 0.13) 100%
+        );
     content: '';
     mix-blend-mode: soft-light;
     pointer-events: none;
@@ -309,18 +282,23 @@ body::after {
    -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] aside[aria-hidden] {
-    border-inline-start: 1px solid rgba(var(--lg-rim), 0.14) !important;
+    --liquid-glass-bezel: 28px;
+    --liquid-glass-thickness: 24px;
+    --liquid-glass-strength: 1;
+    border: 1px solid rgba(var(--lg-rim), 0.14) !important;
     border-radius: 28px 0 0 28px;
-    background:
-        radial-gradient(120% 34% at 100% 0%, rgba(var(--lg-rim), 0.12), transparent 62%),
-        linear-gradient(180deg, rgba(30, 30, 43, 0.62), rgba(12, 12, 19, 0.58)) !important;
+    background-color: rgba(12, 12, 19, 0.6) !important;
+    background-image:
+        radial-gradient(120% 34% at 100% 0%, rgba(var(--lg-rim), 0.14), transparent 62%),
+        radial-gradient(100% 50% at 100% 100%, rgb(var(--lg-accent-2) / 0.16), transparent 70%),
+        linear-gradient(170deg, rgb(var(--lg-accent) / 0.15), transparent 55%) !important;
     box-shadow:
-        inset 1px 0 0 rgba(var(--lg-rim), 0.16),
+        inset 0 1px 0 rgba(var(--lg-rim), 0.16),
         -24px 0 70px -20px rgba(0, 0, 0, 0.72) !important;
     -webkit-backdrop-filter: blur(10px) saturate(180%) !important;
     backdrop-filter: blur(10px) saturate(180%) !important;
-    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
-    backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
+    backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
 }
 
 /* --------------------------------------------------------------------------
@@ -328,11 +306,16 @@ body::after {
    -------------------------------------------------------------------------- */
 
 :root[data-theme='custom'] [role='dialog'] {
+    --liquid-glass-bezel: 28px;
+    --liquid-glass-thickness: 24px;
+    --liquid-glass-strength: 1;
     border: 1px solid rgba(var(--lg-rim), 0.16) !important;
     border-radius: 28px !important;
-    background:
+    background-color: rgba(13, 13, 20, 0.64) !important;
+    background-image:
         radial-gradient(120% 80% at 15% -10%, rgba(var(--lg-rim), 0.15), transparent 55%),
-        linear-gradient(165deg, rgba(33, 33, 46, 0.68), rgba(13, 13, 20, 0.6)) !important;
+        radial-gradient(90% 80% at 100% 110%, rgb(var(--lg-accent-2) / 0.15), transparent 58%),
+        linear-gradient(160deg, rgb(var(--lg-accent) / 0.16) 0%, rgba(26, 26, 38, 0.22) 45%, transparent 100%) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.36),
         inset 0 -1px 0 rgba(var(--lg-rim), 0.06),
@@ -343,12 +326,17 @@ body::after {
     backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
 }
 
-:root[data-theme='custom'] :is([role='menu'], [class*='popup'], [data-base-ui-popup]) {
+:root[data-theme='custom'] :is([role='menu'], [class*='_popup_']) {
+    --liquid-glass-bezel: 20px;
+    --liquid-glass-thickness: 16px;
+    --liquid-glass-strength: 0.95;
+    position: relative;
     border: 1px solid rgba(var(--lg-rim), 0.15) !important;
     border-radius: 20px !important;
-    background:
+    background-color: rgba(15, 15, 23, 0.77) !important;
+    background-image:
         radial-gradient(120% 70% at 10% -20%, rgba(var(--lg-rim), 0.15), transparent 58%),
-        linear-gradient(170deg, rgba(32, 32, 45, 0.72), rgba(14, 14, 22, 0.68)) !important;
+        linear-gradient(170deg, rgb(var(--lg-accent) / 0.15), transparent 55%, rgb(var(--lg-accent-2) / 0.09)) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.32),
         0 26px 64px -16px rgba(0, 0, 0, 0.76) !important;
@@ -356,6 +344,40 @@ body::after {
     backdrop-filter: blur(10px) saturate(180%) !important;
     -webkit-backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
     backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
+}
+
+/* Directional specular rim on the floating glass panes */
+:root[data-theme='custom'] :is(
+        main + div,
+        [role='dialog'],
+        [role='menu'],
+        [class*='_popup_'],
+        aside[aria-hidden='false'],
+        main > header form[role='search'] + div
+    )::before {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(
+        135deg,
+        rgba(var(--lg-rim), 0.58) 0%,
+        rgba(var(--lg-rim), 0.16) 22%,
+        rgba(var(--lg-rim), 0) 48%,
+        rgba(var(--lg-rim), 0.05) 72%,
+        rgba(var(--lg-rim), 0.32) 100%
+    );
+    content: '';
+    pointer-events: none;
+    -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    mask-composite: exclude;
 }
 
 :root[data-theme='custom'] [role='tooltip'] {
@@ -407,7 +429,7 @@ body::after {
 
 :root[data-theme='custom'] main article:hover,
 :root[data-theme='custom'] main article:focus-within {
-    border-color: rgba(var(--lg-rim), 0.16) !important;
+    border-color: rgb(var(--lg-accent) / 0.32) !important;
     background: linear-gradient(180deg, rgba(var(--lg-rim), 0.11), rgba(var(--lg-rim), 0.045)) !important;
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.18),
@@ -430,19 +452,19 @@ body::after {
 }
 
 :root[data-theme='custom'] main :is(input:not([type='range']):not([type='color']):not([type='file']):not([type='checkbox']):not([type='radio']), textarea, select):focus {
-    border-color: rgba(var(--lg-pink), 0.62) !important;
-    box-shadow: 0 0 0 3px rgba(var(--lg-accent), 0.14);
+    border-color: rgb(var(--lg-accent) / 0.68) !important;
+    box-shadow: 0 0 0 3px rgb(var(--lg-accent) / 0.16);
 }
 
 :root[data-theme='custom'] main button[aria-pressed='true'],
 :root[data-theme='custom'] main button[aria-checked='true'] {
     box-shadow:
         inset 0 1px 0 rgba(var(--lg-rim), 0.3),
-        0 8px 22px -10px rgba(var(--lg-accent), 0.55);
+        0 8px 22px -10px rgb(var(--lg-accent) / 0.55);
 }
 
 :root[data-theme='custom'] :is([role='switch'], [role='checkbox'])[data-checked] {
-    background: linear-gradient(135deg, var(--color-primary), #ff5c78) !important;
+    background: linear-gradient(135deg, rgb(var(--lg-accent)), rgb(var(--lg-accent-2))) !important;
     box-shadow: inset 0 1px 0 rgba(var(--lg-rim), 0.35);
 }
 
@@ -454,9 +476,11 @@ body::after {
     :root[data-theme='custom'] aside[aria-label],
     :root[data-theme='custom'] aside[aria-hidden],
     :root[data-theme='custom'] main + div,
+    :root[data-theme='custom'] main > header[data-scrolled],
     :root[data-theme='custom'] [role='dialog'],
-    :root[data-theme='custom'] :is([role='menu'], [class*='popup'], [data-base-ui-popup]) {
-        background: rgba(18, 18, 26, 0.95) !important;
+    :root[data-theme='custom'] :is([role='menu'], [class*='_popup_']) {
+        background-color: rgba(18, 18, 26, 0.95) !important;
+        background-image: none !important;
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
     }

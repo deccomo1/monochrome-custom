@@ -1,12 +1,12 @@
 diff --git a/index.html b/index.html
-index 116205d9..f17284f5 100644
+index 116205d9..0b280aa8 100644
 --- a/index.html
 +++ b/index.html
 @@ -114,6 +114,95 @@
          </script>
      </head>
      <body>
-+        <!-- Same-document SVG displacement filters for CSS liquid-glass themes (Chromium/WebView2). -->
++        <!-- Same-document SVG filters: fallback markers for the size-aware liquid-glass runtime (src/features/theme/liquidGlass.ts). -->
 +        <svg
 +            width="0"
 +            height="0"
@@ -113,7 +113,7 @@ index e49ba092..11846dee 100644
      "dependencies": {
          "@base-ui/react": "^1.9.0",
 diff --git a/src/app/mounts.tsx b/src/app/mounts.tsx
-index b595eb07..e33370cd 100644
+index b595eb07..cc9282db 100644
 --- a/src/app/mounts.tsx
 +++ b/src/app/mounts.tsx
 @@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
@@ -124,6 +124,15 @@ index b595eb07..e33370cd 100644
  import { initOffline } from '@/engine/offline/library';
  import { createPlaybackController, createPlaybackEvents } from '@/engine/playback/adapters';
  import { getPlayer } from '@/engine/playback/player';
+@@ -25,7 +26,7 @@ import { useNowPlaying } from '@/features/player/nowPlayingStore';
+ import { PlayerBar } from '@/features/player/PlayerBar';
+ import { useEditProfile } from '@/features/profile/editProfileStore';
+ import { QueuePanel } from '@/features/queue/QueuePanel';
+-import { SharedModals, useAccentSync } from '@/features/shared';
++import { SharedModals, useAccentSync, useCoverPaletteSync } from '@/features/shared';
+ import { useThemeSync } from '@/features/theme/theme';
+ import { useFontSync } from '@/features/theme/useFontSync';
+ import { toggleVisualizerCycle, visualizerNext, visualizerPrev } from '@/features/visualizer/controls';
 @@ -126,6 +127,7 @@ const usePlaybackEngine = () => {
              attachDesktopTray(),
              attachDesktopLog(player),
@@ -132,6 +141,14 @@ index b595eb07..e33370cd 100644
              installShortcuts(shortcutActions),
          ];
          void useAuth.getState().refresh();
+@@ -163,6 +165,7 @@ export function GlobalMounts() {
+     useThemeSync();
+     useFontSync();
+     useAccentSync();
++    useCoverPaletteSync();
+     useLyricsPrefetch();
+     usePaletteShortcut();
+     useOfflineNotice();
 diff --git a/src/app/routes.tsx b/src/app/routes.tsx
 index e7e67c0b..bb806e31 100644
 --- a/src/app/routes.tsx
@@ -4121,6 +4138,157 @@ index 3f69520e..75e849ac 100644
      return (
          <>
              <PlaybackItems track={track} />
+diff --git a/src/features/shared/accent.ts b/src/features/shared/accent.ts
+index 81a64add..9a4df9f2 100644
+--- a/src/features/shared/accent.ts
++++ b/src/features/shared/accent.ts
+@@ -1,12 +1,13 @@
+ import { useEffect } from 'react';
+ import { create } from 'zustand';
+ import { useResolvedTheme } from '@/features/theme/theme';
+-import { accentFor, vibrantColor, type Rgb } from '@/lib/vibrant';
++import { accentFor, vibrantColor, vibrantPalette, type Rgb, type VibrantPalette } from '@/lib/vibrant';
+ import { useCovers } from '@/stores/customCovers';
+ import { usePlayer } from '@/stores/player';
+ import { useSetting } from '@/stores/settings';
+ 
+-const SAMPLE_SIZE = 64;
++const SAMPLE_SIZE = 96;
++const COVER_SAMPLE_SIZE = 160;
+ 
+ const usePageAccentStore = create<{ src: string | null }>(() => ({ src: null }));
+ 
+@@ -20,35 +21,64 @@ export const usePageAccent = (src: string | null | undefined): void => {
+     }, [src]);
+ };
+ 
+-const cache = new Map<string, Promise<Rgb | null>>();
++const pixelCache = new Map<string, Promise<Uint8ClampedArray | null>>();
+ 
+-const sample = (src: string): Promise<Rgb | null> => {
+-    const cached = cache.get(src);
+-    if (cached) return cached;
+-    const result = new Promise<Rgb | null>((resolve) => {
++const loadImage = (src: string, cors: boolean): Promise<HTMLImageElement | null> =>
++    new Promise((resolve) => {
+         const image = new Image();
+-        image.crossOrigin = 'anonymous';
+-        image.onload = () => {
++        if (cors) image.crossOrigin = 'anonymous';
++        image.onload = () => resolve(image);
++        image.onerror = () => resolve(null);
++        image.src = src;
++    });
++
++const samplePixels = (src: string): Promise<Uint8ClampedArray | null> => {
++    const cached = pixelCache.get(src);
++    if (cached) return cached;
++    const result = (async () => {
++        let image: HTMLImageElement | null = null;
++        let objectUrl: string | null = null;
++        try {
++            // Fetch into a blob first: plain <img> tags can populate the HTTP cache
++            // without CORS metadata, which makes a later crossOrigin image fail even
++            // when the CDN sends Access-Control-Allow-Origin.
++            try {
++                const response = await fetch(src, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
++                if (response.ok) {
++                    objectUrl = URL.createObjectURL(await response.blob());
++                    image = await loadImage(objectUrl, false);
++                }
++            } catch {
++                // Fall back to a direct CORS image request (same-origin/data URLs).
++            }
++            if (!image) image = await loadImage(src, true);
++            if (!image) return null;
+             const scale = Math.min(1, SAMPLE_SIZE / Math.max(image.naturalWidth, image.naturalHeight));
+             const canvas = document.createElement('canvas');
+             canvas.width = Math.max(1, Math.floor(image.naturalWidth * scale));
+             canvas.height = Math.max(1, Math.floor(image.naturalHeight * scale));
+             const context = canvas.getContext('2d', { willReadFrequently: true });
+-            if (!context) return resolve(null);
++            if (!context) return null;
+             context.drawImage(image, 0, 0, canvas.width, canvas.height);
+             try {
+-                resolve(vibrantColor(context.getImageData(0, 0, canvas.width, canvas.height).data));
++                return context.getImageData(0, 0, canvas.width, canvas.height).data;
+             } catch {
+-                resolve(null);
++                return null;
+             }
+-        };
+-        image.onerror = () => resolve(null);
+-        image.src = src;
+-    });
+-    cache.set(src, result);
++        } finally {
++            if (objectUrl) URL.revokeObjectURL(objectUrl);
++        }
++    })().catch(() => null);
++    pixelCache.set(src, result);
+     return result;
+ };
+ 
++const sample = (src: string): Promise<Rgb | null> =>
++    samplePixels(src).then((pixels) => (pixels ? vibrantColor(pixels) : null));
++
++const samplePalette = (src: string): Promise<VibrantPalette | null> =>
++    samplePixels(src).then((pixels) => (pixels ? vibrantPalette(pixels) : null));
++
+ const apply = (color: Rgb | null, light: boolean) => {
+     const root = document.documentElement.style;
+     if (!color) {
+@@ -61,11 +91,26 @@ const apply = (color: Rgb | null, light: boolean) => {
+     root.setProperty('--color-on-primary', onAccent);
+ };
+ 
++const applyCoverPalette = (palette: VibrantPalette | null, light: boolean) => {
++    const root = document.documentElement.style;
++    if (!palette) {
++        root.removeProperty('--cover-accent-rgb');
++        root.removeProperty('--cover-accent-2-rgb');
++        root.removeProperty('--cover-on-accent');
++        return;
++    }
++    const primary = accentFor(palette.accent, light);
++    const secondary = accentFor(palette.secondary, light);
++    root.setProperty('--cover-accent-rgb', primary.accent.join(' '));
++    root.setProperty('--cover-accent-2-rgb', secondary.accent.join(' '));
++    root.setProperty('--cover-on-accent', primary.onAccent);
++};
++
+ export const useAccentSync = (): void => {
+     const enabled = useSetting('dynamicColor');
+     const page = usePageAccentStore((state) => state.src);
+     const track = usePlayer((state) => state.track);
+-    const cover = useCovers().track(track, 80);
++    const cover = useCovers().track(track, COVER_SAMPLE_SIZE);
+     const { light, theme } = useResolvedTheme();
+     const src = enabled && theme !== 'custom' ? (page ?? cover) : null;
+ 
+@@ -78,3 +123,22 @@ export const useAccentSync = (): void => {
+         };
+     }, [src, light]);
+ };
++
++export const useCoverPaletteSync = (): void => {
++    const enabled = useSetting('dynamicColor');
++    const track = usePlayer((state) => state.track);
++    const cover = useCovers().track(track, COVER_SAMPLE_SIZE);
++    const { light } = useResolvedTheme();
++
++    useEffect(() => {
++        if (!enabled || !cover) {
++            applyCoverPalette(null, light);
++            return;
++        }
++        let current = true;
++        void samplePalette(cover).then((palette) => current && applyCoverPalette(palette, light));
++        return () => {
++            current = false;
++        };
++    }, [enabled, cover, light]);
++};
 diff --git a/src/features/shared/actions.ts b/src/features/shared/actions.ts
 index d424bfe1..0b5db046 100644
 --- a/src/features/shared/actions.ts
@@ -4155,6 +4323,16 @@ index d424bfe1..0b5db046 100644
      fresh.forEach((track) => loveOnLike(track, SCROBBLERS, reportScrobble));
      toast.success(fresh.length ? likedMessage(fresh) : i18n.t('shared.actions.alreadyLiked'));
  };
+diff --git a/src/features/shared/index.ts b/src/features/shared/index.ts
+index 057ec11b..714fc7db 100644
+--- a/src/features/shared/index.ts
++++ b/src/features/shared/index.ts
+@@ -37,4 +37,4 @@ export { SharedModals } from './SharedModals';
+ export { TrackMenu } from './TrackMenu';
+ export { playCollection, usePlayCollection } from './usePlayCollection';
+ export { clearQueries, invalidateQuery, useQuery, type QueryResult } from './useQuery';
+-export { useAccentSync, usePageAccent } from './accent';
++export { useAccentSync, useCoverPaletteSync, usePageAccent } from './accent';
 diff --git a/src/features/shared/loaders.ts b/src/features/shared/loaders.ts
 index 37819039..5399eb4e 100644
 --- a/src/features/shared/loaders.ts
@@ -4204,8 +4382,457 @@ index ccb346fb..cb8b8e1c 100644
      const missing = result.missingItems.map((item) => ({
          title: item.title,
          artist: item.artist,
+diff --git a/src/features/theme/liquidGlass.ts b/src/features/theme/liquidGlass.ts
+new file mode 100644
+index 00000000..c613043c
+--- /dev/null
++++ b/src/features/theme/liquidGlass.ts
+@@ -0,0 +1,443 @@
++/**
++ * Size-aware liquid-glass refraction for CSS themes.
++ *
++ * A CSS theme opts elements in through `--liquid-glass-targets` (a selector
++ * list on :root) and keeps a regular `backdrop-filter` fallback ending in a
++ * same-document `url(#liquid-glass...)` reference. For every matched element
++ * this runtime builds an exact-size displacement map from the element's
++ * rounded-rectangle SDF and a Snell-refracted convex-squircle bevel, then
++ * swaps the static filter reference for a generated per-element filter.
++ */
++
++const SVG_NS = 'http://www.w3.org/2000/svg';
++const STATIC_FILTER_REF = /url\((['"]?)#liquid-glass(?:-[a-z]+)?\1\)/i;
++const MAX_MAP_DIM = 512;
++const LUT_STEPS = 256;
++const IOR = 1.5;
++const DEFAULT_THICKNESS_RATIO = 0.8;
++
++const squircleHeight = (u: number): number => (1 - (1 - u) ** 4) ** 0.25;
++
++interface Optics {
++    /** Normalised ray shift across the bezel (0 at the border, 0 on the flat centre). */
++    magnitude: Float32Array;
++    /** Largest unnormalised lateral shift in CSS px. */
++    maxShift: number;
++}
++
++/**
++ * Snell-refracted convex-squircle bevel (Apple-style squircle edge profile).
++ * Height rises from 0 at the border to the glass thickness over `bezel` px;
++ * the sampled displacement is zero on the rim itself and peaks just inside it,
++ * so the background wraps inside the contour instead of hitting the clip line.
++ */
++const opticsFor = (bezel: number, thickness: number): Optics => {
++    const magnitude = new Float32Array(LUT_STEPS + 1);
++    let maxShift = 0;
++    const slopeStep = 1e-3;
++    for (let i = 0; i <= LUT_STEPS; i++) {
++        const u = i / LUT_STEPS;
++        if (u >= 1) {
++            magnitude[i] = 0;
++            continue;
++        }
++        const height = squircleHeight(u);
++        const a = Math.max(0, u - slopeStep);
++        const b = Math.min(1, u + slopeStep);
++        const slope = ((squircleHeight(b) - squircleHeight(a)) / (b - a)) * (thickness / bezel);
++        const length = Math.hypot(1, slope);
++        const sinIn = slope / length;
++        const cosIn = 1 / length;
++        const sinOut = sinIn / IOR;
++        const cosOut = Math.sqrt(Math.max(0, 1 - sinOut * sinOut));
++        const across = (cosOut - cosIn / IOR) * sinIn;
++        const down = (sinIn * sinIn) / IOR + cosOut * cosIn;
++        const shift = down > 0 ? (thickness * height * across) / down : 0;
++        magnitude[i] = shift;
++        maxShift = Math.max(maxShift, Math.abs(shift));
++    }
++    if (maxShift > 0) {
++        for (let i = 0; i <= LUT_STEPS; i++) magnitude[i] = (magnitude[i] ?? 0) / maxShift;
++    }
++    return { magnitude, maxShift };
++};
++
++interface GlassGeometry {
++    width: number;
++    height: number;
++    radii: [number, number, number, number];
++    bezel: number;
++    thickness: number;
++    strength: number;
++}
++
++interface Managed {
++    el: HTMLElement;
++    filter: SVGFilterElement;
++    image: SVGFEImageElement;
++    displacement: SVGFEDisplacementMapElement;
++    filterId: string;
++    template: string;
++    lastKey: string;
++    lastFilter: string;
++}
++
++const mapCache = new Map<string, { url: string; maxShift: number }>();
++let filterCounter = 0;
++
++const num = (value: string): number | null => {
++    const n = Number.parseFloat(value);
++    return Number.isFinite(n) ? n : null;
++};
++
++const resolveRadius = (value: string, width: number, height: number): number => {
++    const raw = value.trim();
++    const n = num(raw);
++    if (n === null) return 0;
++    return raw.endsWith('%') ? (n / 100) * Math.min(width, height) : n;
++};
++
++const buildMap = (geometry: GlassGeometry): { url: string; maxShift: number } => {
++    const { width, height, radii, bezel, thickness } = geometry;
++    const optics = opticsFor(bezel, thickness);
++    const scale = Math.min(1, MAX_MAP_DIM / Math.max(width, height));
++    const mw = Math.max(1, Math.round(width * scale));
++    const mh = Math.max(1, Math.round(height * scale));
++    const canvas = document.createElement('canvas');
++    canvas.width = mw;
++    canvas.height = mh;
++    const context = canvas.getContext('2d');
++    if (!context) return { url: '', maxShift: 0 };
++    const image = context.createImageData(mw, mh);
++    const data = image.data;
++    const halfW = width / 2;
++    const halfH = height / 2;
++    const [tl, tr, br, bl] = radii;
++
++    for (let y = 0; y < mh; y++) {
++        const py = (y + 0.5) / scale - halfH;
++        const signY = py >= 0 ? 1 : -1;
++        const absY = Math.abs(py);
++        for (let x = 0; x < mw; x++) {
++            const px = (x + 0.5) / scale - halfW;
++            const signX = px >= 0 ? 1 : -1;
++            const radius = px >= 0 ? (py >= 0 ? br : tr) : py >= 0 ? bl : tl;
++            const qx = Math.abs(px) - (halfW - radius);
++            const qy = absY - (halfH - radius);
++            let distance: number;
++            let nx = 0;
++            let ny = 0;
++            if (qx > 0 && qy > 0) {
++                const length = Math.hypot(qx, qy);
++                distance = length - radius;
++                if (length > 0) {
++                    nx = (signX * qx) / length;
++                    ny = (signY * qy) / length;
++                }
++            } else if (qx > qy) {
++                distance = qx - radius;
++                nx = signX;
++            } else {
++                distance = qy - radius;
++                ny = signY;
++            }
++
++            const index = (y * mw + x) * 4;
++            data[index + 2] = 128;
++            data[index + 3] = 255;
++            const depth = -distance;
++            if (depth > 0 && depth < bezel) {
++                const lutIndex = Math.min(LUT_STEPS, Math.max(0, Math.round((depth / bezel) * LUT_STEPS)));
++                const magnitude = optics.magnitude[lutIndex] ?? 0;
++                // Inward sampling toward the centre produces Apple's rim magnification.
++                data[index] = Math.round((0.5 - nx * magnitude * 0.5) * 255);
++                data[index + 1] = Math.round((0.5 - ny * magnitude * 0.5) * 255);
++            } else {
++                data[index] = 128;
++                data[index + 1] = 128;
++            }
++        }
++    }
++    context.putImageData(image, 0, 0);
++    return { url: canvas.toDataURL('image/png'), maxShift: optics.maxShift };
++};
++
++const mapFor = (geometry: GlassGeometry): { url: string; maxShift: number } => {
++    const key = [
++        Math.round(geometry.width),
++        Math.round(geometry.height),
++        ...geometry.radii.map((r) => r.toFixed(1)),
++        geometry.bezel.toFixed(2),
++        geometry.thickness.toFixed(2),
++    ].join('|');
++    const cached = mapCache.get(key);
++    if (cached !== undefined) return cached;
++    const built = buildMap(geometry);
++    if (mapCache.size >= 48) {
++        const oldest = mapCache.keys().next().value;
++        if (oldest !== undefined) mapCache.delete(oldest);
++    }
++    mapCache.set(key, built);
++    return built;
++};
++
++export const installLiquidGlassRuntime = (): (() => void) => {
++    if (typeof document === 'undefined' || typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') {
++        return () => {};
++    }
++
++    const container = document.createElementNS(SVG_NS, 'svg');
++    container.setAttribute('aria-hidden', 'true');
++    container.setAttribute('focusable', 'false');
++    container.setAttribute('width', '0');
++    container.setAttribute('height', '0');
++    container.style.position = 'absolute';
++    container.style.width = '0';
++    container.style.height = '0';
++    container.style.overflow = 'hidden';
++    container.style.pointerEvents = 'none';
++    const defs = document.createElementNS(SVG_NS, 'defs');
++    container.append(defs);
++    document.body.append(container);
++
++    const managed = new Map<HTMLElement, Managed>();
++    const dirty = new Set<Managed>();
++    const transparencyQuery =
++        typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-transparency: reduce)') : null;
++    let reducedTransparency = transparencyQuery?.matches ?? false;
++    let currentSelector = '';
++    let refreshFrame = 0;
++    let geometryFrame = 0;
++    let disposed = false;
++
++    const clearInline = (el: HTMLElement) => {
++        el.style.removeProperty('backdrop-filter');
++        el.style.removeProperty('-webkit-backdrop-filter');
++    };
++
++    const createManaged = (el: HTMLElement, template: string): Managed => {
++        filterCounter += 1;
++        const filterId = `lg-dyn-${filterCounter}`;
++        const filter = document.createElementNS(SVG_NS, 'filter');
++        filter.setAttribute('id', filterId);
++        filter.setAttribute('filterUnits', 'userSpaceOnUse');
++        filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
++        filter.setAttribute('color-interpolation-filters', 'sRGB');
++        const image = document.createElementNS(SVG_NS, 'feImage');
++        image.setAttribute('x', '0');
++        image.setAttribute('y', '0');
++        image.setAttribute('preserveAspectRatio', 'none');
++        image.setAttribute('result', 'map');
++        const displacement = document.createElementNS(SVG_NS, 'feDisplacementMap');
++        displacement.setAttribute('in', 'SourceGraphic');
++        displacement.setAttribute('in2', 'map');
++        displacement.setAttribute('xChannelSelector', 'R');
++        displacement.setAttribute('yChannelSelector', 'G');
++        filter.append(image, displacement);
++        defs.append(filter);
++        return { el, filter, image, displacement, filterId, template, lastKey: '', lastFilter: '' };
++    };
++
++    const teardown = (item: Managed) => {
++        resizeObserver.unobserve(item.el);
++        clearInline(item.el);
++        item.filter.remove();
++        dirty.delete(item);
++    };
++
++    const applyGeometry = (item: Managed) => {
++        if (!item.el.isConnected) return;
++        const width = item.el.offsetWidth;
++        const height = item.el.offsetHeight;
++        if (width < 4 || height < 4) {
++            clearInline(item.el);
++            item.lastKey = '';
++            item.lastFilter = '';
++            return;
++        }
++        const style = getComputedStyle(item.el);
++        const radii: [number, number, number, number] = [
++            resolveRadius(style.borderTopLeftRadius, width, height),
++            resolveRadius(style.borderTopRightRadius, width, height),
++            resolveRadius(style.borderBottomRightRadius, width, height),
++            resolveRadius(style.borderBottomLeftRadius, width, height),
++        ];
++        let bezel = num(style.getPropertyValue('--liquid-glass-bezel'));
++        if (bezel === null || bezel <= 0) {
++            const maxRadius = Math.max(...radii);
++            bezel = maxRadius > 0 ? maxRadius : Math.min(18, Math.min(width, height) / 2);
++        }
++        bezel = Math.min(bezel, Math.min(width, height) / 2);
++        const rawThickness = num(style.getPropertyValue('--liquid-glass-thickness'));
++        const thickness = Math.max(
++            0,
++            Math.min(
++                rawThickness !== null && rawThickness > 0
++                    ? rawThickness
++                    : Math.max(1, bezel * DEFAULT_THICKNESS_RATIO),
++                Math.min(width, height) / 2,
++            ),
++        );
++        const rawStrength = num(style.getPropertyValue('--liquid-glass-strength'));
++        const strength = rawStrength !== null && rawStrength > 0 ? Math.min(2, rawStrength) : 1;
++        const key = `${width}x${height}|${radii.map((r) => r.toFixed(1)).join(',')}|${bezel.toFixed(2)}|${thickness.toFixed(2)}|${strength}`;
++        if (key === item.lastKey && item.lastFilter) return;
++
++        const map = mapFor({ width, height, radii, bezel, thickness, strength });
++        if (!map.url) return;
++        item.filter.setAttribute('x', '0');
++        item.filter.setAttribute('y', '0');
++        item.filter.setAttribute('width', String(width));
++        item.filter.setAttribute('height', String(height));
++        item.image.setAttribute('href', map.url);
++        item.image.setAttribute('x', '0');
++        item.image.setAttribute('y', '0');
++        item.image.setAttribute('width', String(width));
++        item.image.setAttribute('height', String(height));
++        item.displacement.setAttribute('scale', String(2 * map.maxShift * strength));
++
++        const resolved = item.template.replace(STATIC_FILTER_REF, `url("#${item.filterId}")`);
++        if (resolved !== item.lastFilter) {
++            item.el.style.setProperty('-webkit-backdrop-filter', resolved, 'important');
++            item.el.style.setProperty('backdrop-filter', resolved, 'important');
++            item.lastFilter = resolved;
++        }
++        item.lastKey = key;
++    };
++
++    const flushGeometry = () => {
++        geometryFrame = 0;
++        if (disposed) return;
++        for (const item of Array.from(dirty)) {
++            dirty.delete(item);
++            if (!managed.has(item.el)) continue;
++            applyGeometry(item);
++        }
++    };
++
++    const scheduleGeometry = (item: Managed) => {
++        dirty.add(item);
++        if (!geometryFrame) geometryFrame = requestAnimationFrame(flushGeometry);
++    };
++
++    const resizeObserver = new ResizeObserver((entries) => {
++        for (const entry of entries) {
++            const item = managed.get(entry.target as HTMLElement);
++            if (item) scheduleGeometry(item);
++        }
++    });
++
++    const refresh = () => {
++        refreshFrame = 0;
++        if (disposed) return;
++        const raw = getComputedStyle(document.documentElement).getPropertyValue('--liquid-glass-targets').trim();
++        currentSelector = raw;
++        if (reducedTransparency) {
++            for (const item of managed.values()) teardown(item);
++            managed.clear();
++            return;
++        }
++        let elements: HTMLElement[] = [];
++        if (raw) {
++            try {
++                elements = Array.from(document.querySelectorAll<HTMLElement>(raw)).filter(
++                    (el): el is HTMLElement => el instanceof HTMLElement
++                );
++            } catch {
++                elements = [];
++            }
++        }
++        const next = new Set(elements);
++        for (const [el, item] of managed) {
++            if (!next.has(el) || !el.isConnected) {
++                teardown(item);
++                managed.delete(el);
++            }
++        }
++        for (const el of elements) {
++            if (managed.has(el)) continue;
++            const style = getComputedStyle(el);
++            const template =
++                style.backdropFilter && style.backdropFilter !== 'none' ? style.backdropFilter : '';
++            if (!template || !STATIC_FILTER_REF.test(template)) continue;
++            const item = createManaged(el, template);
++            managed.set(el, item);
++            resizeObserver.observe(el);
++            applyGeometry(item);
++        }
++    };
++
++    const scheduleRefresh = () => {
++        if (!refreshFrame) refreshFrame = requestAnimationFrame(refresh);
++    };
++
++    const observer = new MutationObserver((records) => {
++        if (!currentSelector) return;
++        let changed = false;
++        for (const record of records) {
++            if (record.type === 'attributes') {
++                const target = record.target;
++                if (target instanceof Element && target.matches(currentSelector)) {
++                    changed = true;
++                    break;
++                }
++                continue;
++            }
++            for (const node of Array.from(record.addedNodes)) {
++                if (!(node instanceof Element)) continue;
++                try {
++                    if (node.matches(currentSelector) || node.querySelector(currentSelector)) {
++                        changed = true;
++                        break;
++                    }
++                } catch {
++                    // A selector without targets in this node; ignore.
++                }
++            }
++            if (changed) break;
++            for (const node of Array.from(record.removedNodes)) {
++                if (!(node instanceof Element)) continue;
++                for (const el of managed.keys()) {
++                    if (node === el || node.contains(el)) {
++                        changed = true;
++                        break;
++                    }
++                }
++                if (changed) break;
++            }
++            if (changed) break;
++        }
++        if (changed) scheduleRefresh();
++    });
++
++    const onTransparencyChange = () => {
++        reducedTransparency = transparencyQuery?.matches ?? false;
++        scheduleRefresh();
++    };
++    transparencyQuery?.addEventListener('change', onTransparencyChange);
++
++    observer.observe(document.body, {
++        childList: true,
++        subtree: true,
++        attributes: true,
++        attributeFilter: ['data-scrolled', 'aria-hidden'],
++    });
++    refresh();
++
++    return () => {
++        disposed = true;
++        if (refreshFrame) cancelAnimationFrame(refreshFrame);
++        if (geometryFrame) cancelAnimationFrame(geometryFrame);
++        transparencyQuery?.removeEventListener('change', onTransparencyChange);
++        observer.disconnect();
++        resizeObserver.disconnect();
++        for (const item of managed.values()) {
++            clearInline(item.el);
++            item.filter.remove();
++        }
++        managed.clear();
++        dirty.clear();
++        container.remove();
++        mapCache.clear();
++    };
++};
 diff --git a/src/features/theme/theme.ts b/src/features/theme/theme.ts
-index 733b7b1e..5e1c3004 100644
+index 733b7b1e..1c61e260 100644
 --- a/src/features/theme/theme.ts
 +++ b/src/features/theme/theme.ts
 @@ -1,5 +1,6 @@
@@ -4215,7 +4842,15 @@ index 733b7b1e..5e1c3004 100644
  import {
      googleFontStylesheet,
      luminance,
-@@ -148,13 +149,24 @@ export const useResolvedTheme = (): { theme: Exclude<Theme, 'system'>; light: bo
+@@ -10,6 +11,7 @@ import {
+ } from '@/engine/theme/model';
+ import type { MessageKey } from '@/i18n/keys';
+ import { useSetting } from '@/stores/settings';
++import { installLiquidGlassRuntime } from './liquidGlass';
+ 
+ export const THEME_LABELS: Record<Theme, MessageKey> = {
+     system: 'settings.appearance.theme.options.system',
+@@ -148,13 +150,27 @@ export const useResolvedTheme = (): { theme: Exclude<Theme, 'system'>; light: bo
  export const useThemeSync = (): void => {
      const { theme } = useResolvedTheme();
      const spec = useActiveThemeSpec();
@@ -4226,17 +4861,20 @@ index 733b7b1e..5e1c3004 100644
          root.setAttribute('data-theme', theme);
          const cleanup = theme === 'custom' ? applyThemeSpec(spec) : null;
 +        let cssTag: HTMLStyleElement | null = null;
++        let glassCleanup: (() => void) | null = null;
 +        if (theme === 'custom' && css.trim()) {
 +            cssTag = document.createElement('style');
 +            cssTag.dataset.themeCss = '';
 +            cssTag.textContent = cssThemeStylesheet(css);
 +            document.head.append(cssTag);
++            glassCleanup = installLiquidGlassRuntime();
 +        }
          const background = getComputedStyle(root).getPropertyValue('--color-bg').trim();
          document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
 -        return () => cleanup?.();
 -    }, [theme, spec]);
 +        return () => {
++            glassCleanup?.();
 +            cleanup?.();
 +            cssTag?.remove();
 +        };
@@ -4410,6 +5048,163 @@ index 17fd8ad1..a8bad9f2 100644
                  "name": "Name",
                  "author": "Author",
                  "scheme": "Mode",
+diff --git a/src/lib/vibrant.test.ts b/src/lib/vibrant.test.ts
+index c8937f1b..6cd43d27 100644
+--- a/src/lib/vibrant.test.ts
++++ b/src/lib/vibrant.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from 'vitest';
+-import { accentFor, vibrantColor } from './vibrant';
++import { accentFor, vibrantColor, vibrantPalette } from './vibrant';
+ 
+ const pixels = (...colors: [number, number, number, number][]) => colors.flat();
+ 
+@@ -16,6 +16,34 @@ describe('vibrantColor', () => {
+     });
+ });
+ 
++const hue = ([r, g, b]: readonly number[]) => {
++    const [rn, gn, bn] = [(r ?? 0) / 255, (g ?? 0) / 255, (b ?? 0) / 255];
++    const max = Math.max(rn, gn, bn);
++    const min = Math.min(rn, gn, bn);
++    const d = max - min;
++    if (!d) return 0;
++    const h = max === rn ? (gn - bn) / d + (gn < bn ? 6 : 0) : max === gn ? (bn - rn) / d + 2 : (rn - gn) / d + 4;
++    return h * 60;
++};
++
++describe('vibrantPalette', () => {
++    test('picks a secondary color with a distinct hue when the art has one', () => {
++        const palette = vibrantPalette(
++            pixels([220, 40, 60, 255], [220, 40, 60, 255], [40, 120, 230, 255], [128, 128, 128, 255])
++        );
++        expect(palette).not.toBeNull();
++        const distance = Math.abs(hue(palette!.accent) - hue(palette!.secondary));
++        expect(Math.min(distance, 360 - distance)).toBeGreaterThanOrEqual(45);
++    });
++
++    test('falls back to a tonal variation for monochrome art and skips transparent pixels', () => {
++        const palette = vibrantPalette(pixels([120, 120, 120, 255], [180, 180, 180, 255], [255, 0, 0, 0]));
++        expect(palette).not.toBeNull();
++        expect(palette!.secondary).not.toEqual(palette!.accent);
++        expect(vibrantPalette(pixels([0, 0, 0, 255], [255, 255, 255, 255]))).toBeNull();
++    });
++});
++
+ const luma = ([r, g, b]: readonly number[]) => ((r ?? 0) * 299 + (g ?? 0) * 587 + (b ?? 0) * 114) / 1000;
+ 
+ describe('accentFor', () => {
+diff --git a/src/lib/vibrant.ts b/src/lib/vibrant.ts
+index f07507f0..c0e9bf8b 100644
+--- a/src/lib/vibrant.ts
++++ b/src/lib/vibrant.ts
+@@ -1,5 +1,10 @@
+ export type Rgb = readonly [number, number, number];
+ 
++export interface VibrantPalette {
++    accent: Rgb;
++    secondary: Rgb;
++}
++
+ const toHsl = ([r, g, b]: Rgb): [number, number, number] => {
+     const [rn, gn, bn] = [r / 255, g / 255, b / 255];
+     const max = Math.max(rn, gn, bn);
+@@ -8,11 +13,40 @@ const toHsl = ([r, g, b]: Rgb): [number, number, number] => {
+     if (max === min) return [0, 0, l];
+     const d = max - min;
+     const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+-    return [0, s, l];
++    let h: number;
++    if (rn === max) h = (gn - bn) / d + (gn < bn ? 6 : 0);
++    else if (gn === max) h = (bn - rn) / d + 2;
++    else h = (rn - gn) / d + 4;
++    return [h * 60, s, l];
++};
++
++const fromHsl = ([h, s, l]: [number, number, number]): Rgb => {
++    const hue = (((h % 360) + 360) % 360) / 360;
++    const sat = Math.min(1, Math.max(0, s));
++    const lig = Math.min(1, Math.max(0, l));
++    const q = lig < 0.5 ? lig * (1 + sat) : lig + sat - lig * sat;
++    const p = 2 * lig - q;
++    const channel = (t: number) => {
++        let x = t;
++        if (x < 0) x += 1;
++        if (x > 1) x -= 1;
++        if (x < 1 / 6) return p + (q - p) * 6 * x;
++        if (x < 1 / 2) return q;
++        if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
++        return p;
++    };
++    return [Math.round(channel(hue + 1 / 3) * 255), Math.round(channel(hue) * 255), Math.round(channel(hue - 1 / 3) * 255)];
++};
++
++const hueDistance = (a: number, b: number): number => {
++    const d = Math.abs(a - b) % 360;
++    return d > 180 ? 360 - d : d;
+ };
+ 
+ const lightnessScore = (l: number) => 0.5 - Math.abs(l - 0.5);
+ 
++const HUE_BINS = 24;
++
+ export const vibrantColor = (pixels: ArrayLike<number>): Rgb | null => {
+     let strict: { rgb: Rgb; s: number; l: number } | null = null;
+     let loose: { rgb: Rgb; s: number; l: number } | null = null;
+@@ -31,12 +65,52 @@ export const vibrantColor = (pixels: ArrayLike<number>): Rgb | null => {
+     return (strict ?? loose)?.rgb ?? null;
+ };
+ 
++const secondaryColour = (accent: Rgb, pixels: ArrayLike<number>): Rgb => {
++    const bins = Array.from({ length: HUE_BINS }, () => ({ r: 0, g: 0, b: 0, weight: 0 }));
++    for (let i = 0; i + 3 < pixels.length; i += 4) {
++        if ((pixels[i + 3] ?? 0) < 125) continue;
++        const rgb: Rgb = [pixels[i] ?? 0, pixels[i + 1] ?? 0, pixels[i + 2] ?? 0];
++        const [h, s, l] = toHsl(rgb);
++        if (s < 0.1 || l <= 0.08 || l >= 0.94) continue;
++        const weight = s * (0.35 + lightnessScore(l) * 1.3);
++        const bin = bins[Math.min(HUE_BINS - 1, Math.floor(h / (360 / HUE_BINS)))];
++        if (!bin) continue;
++        bin.r += rgb[0] * weight;
++        bin.g += rgb[1] * weight;
++        bin.b += rgb[2] * weight;
++        bin.weight += weight;
++    }
++    const accentHue = toHsl(accent)[0];
++    let best: { rgb: Rgb; score: number } | null = null;
++    for (const bin of bins) {
++        if (bin.weight <= 0) continue;
++        const rgb: Rgb = [
++            Math.round(bin.r / bin.weight),
++            Math.round(bin.g / bin.weight),
++            Math.round(bin.b / bin.weight),
++        ];
++        const distance = hueDistance(toHsl(rgb)[0], accentHue);
++        if (distance < 45) continue;
++        const score = bin.weight * (0.6 + distance / 180);
++        if (!best || score > best.score) best = { rgb, score };
++    }
++    if (best) return best.rgb;
++    const [h, s, l] = toHsl(accent);
++    return fromHsl([h + (s > 0.15 ? 38 : 0), Math.min(1, s * 0.82), l < 0.55 ? l + 0.12 : l - 0.1]);
++};
++
++export const vibrantPalette = (pixels: ArrayLike<number>): VibrantPalette | null => {
++    const accent = vibrantColor(pixels);
++    if (!accent) return null;
++    return { accent, secondary: secondaryColour(accent, pixels) };
++};
++
+ const brightness = ([r, g, b]: Rgb) => (r * 299 + g * 587 + b * 114) / 1000;
+ 
+ export const accentFor = (color: Rgb, light: boolean): { accent: Rgb; onAccent: '#000' | '#fff' } => {
+     const lighten = (channel: number) => Math.min(255, Math.max(channel + 1, Math.floor(channel * 1.15)));
+     const darken = (channel: number) => Math.floor(channel * 0.87);
+-    let accent = color;
++    let accent: Rgb = [Math.round(color[0]), Math.round(color[1]), Math.round(color[2])];
+     if (light) {
+         while (brightness(accent) > 130) accent = [darken(accent[0]), darken(accent[1]), darken(accent[2])];
+     } else {
 diff --git a/src/stores/sources.ts b/src/stores/sources.ts
 index 0d68c53b..879ae9f5 100644
 --- a/src/stores/sources.ts

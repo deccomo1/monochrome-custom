@@ -5,7 +5,7 @@ Reference patches for re-applying the custom changes on a clean upstream checkou
 | Folder | Base commit | Base branch | Custom HEAD at 2026-12-31 | Backup source |
 |---|---|---|---|---|
 | `desktop-outer/` | `b06fc1e` | `monochrome-music/desktop-app` `main` | `ab7a98f` (13 commits) | `deccomo1/monochrome-desktop-custom` `main` |
-| `web-v2/` | `ab2f59c5` | `monochrome-music/monochrome` `v2` | `aa5ff8af` (8 commits) | `deccomo1/monochrome` `v2` |
+| `web-v2/` | `ab2f59c5` | `monochrome-music/monochrome` `v2` | `1c3a006e` (9 commits) | `deccomo1/monochrome` `v2` |
 | `mobile/` | `c3142bc` | `monochrome-music/mobile` `main` | `5f419b0` (17 commits) | `deccomo1/mobile` `desktop-local-sync` |
 
 - Upstream tips: run `scripts\status.ps1`. Desktop custom bases above were refreshed on 2026-12-31; rebase custom branches onto newer upstream tips before applying these patches blindly.
