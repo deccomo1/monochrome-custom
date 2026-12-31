@@ -4139,7 +4139,7 @@ index 3f69520e..75e849ac 100644
          <>
              <PlaybackItems track={track} />
 diff --git a/src/features/shared/accent.ts b/src/features/shared/accent.ts
-index 81a64add..9a4df9f2 100644
+index 81a64add..ad2ca4a9 100644
 --- a/src/features/shared/accent.ts
 +++ b/src/features/shared/accent.ts
 @@ -1,12 +1,13 @@
@@ -4238,7 +4238,7 @@ index 81a64add..9a4df9f2 100644
  const apply = (color: Rgb | null, light: boolean) => {
      const root = document.documentElement.style;
      if (!color) {
-@@ -61,11 +91,26 @@ const apply = (color: Rgb | null, light: boolean) => {
+@@ -61,11 +91,38 @@ const apply = (color: Rgb | null, light: boolean) => {
      root.setProperty('--color-on-primary', onAccent);
  };
  
@@ -4257,6 +4257,18 @@ index 81a64add..9a4df9f2 100644
 +    root.setProperty('--cover-on-accent', primary.onAccent);
 +};
 +
++const applyCoverArt = (src: string | null) => {
++    const root = document.documentElement;
++    if (!src) {
++        root.style.removeProperty('--cover-art-url');
++        root.removeAttribute('data-cover-backdrop');
++        return;
++    }
++    const escaped = src.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, '');
++    root.style.setProperty('--cover-art-url', `url("${escaped}")`);
++    root.setAttribute('data-cover-backdrop', '');
++};
++
  export const useAccentSync = (): void => {
      const enabled = useSetting('dynamicColor');
      const page = usePageAccentStore((state) => state.src);
@@ -4266,7 +4278,7 @@ index 81a64add..9a4df9f2 100644
      const { light, theme } = useResolvedTheme();
      const src = enabled && theme !== 'custom' ? (page ?? cover) : null;
  
-@@ -78,3 +123,22 @@ export const useAccentSync = (): void => {
+@@ -78,3 +135,23 @@ export const useAccentSync = (): void => {
          };
      }, [src, light]);
  };
@@ -4278,6 +4290,7 @@ index 81a64add..9a4df9f2 100644
 +    const { light } = useResolvedTheme();
 +
 +    useEffect(() => {
++        applyCoverArt(enabled ? cover : null);
 +        if (!enabled || !cover) {
 +            applyCoverPalette(null, light);
 +            return;
@@ -4384,10 +4397,10 @@ index ccb346fb..cb8b8e1c 100644
          artist: item.artist,
 diff --git a/src/features/theme/liquidGlass.ts b/src/features/theme/liquidGlass.ts
 new file mode 100644
-index 00000000..c613043c
+index 00000000..5bdbbf28
 --- /dev/null
 +++ b/src/features/theme/liquidGlass.ts
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,447 @@
 +/**
 + * Size-aware liquid-glass refraction for CSS themes.
 + *
@@ -4402,6 +4415,7 @@ index 00000000..c613043c
 +const SVG_NS = 'http://www.w3.org/2000/svg';
 +const STATIC_FILTER_REF = /url\((['"]?)#liquid-glass(?:-[a-z]+)?\1\)/i;
 +const MAX_MAP_DIM = 512;
++const MIN_MAP_SHORT_SIDE = 32;
 +const LUT_STEPS = 256;
 +const IOR = 1.5;
 +const DEFAULT_THICKNESS_RATIO = 0.8;
@@ -4490,7 +4504,10 @@ index 00000000..c613043c
 +const buildMap = (geometry: GlassGeometry): { url: string; maxShift: number } => {
 +    const { width, height, radii, bezel, thickness } = geometry;
 +    const optics = opticsFor(bezel, thickness);
-+    const scale = Math.min(1, MAX_MAP_DIM / Math.max(width, height));
++    const scale = Math.min(
++        1,
++        Math.max(MAX_MAP_DIM / Math.max(width, height), MIN_MAP_SHORT_SIDE / Math.min(width, height))
++    );
 +    const mw = Math.max(1, Math.round(width * scale));
 +    const mh = Math.max(1, Math.round(height * scale));
 +    const canvas = document.createElement('canvas');

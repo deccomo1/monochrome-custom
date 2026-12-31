@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Thu, 31 Dec 2026 17:43:11 +1100
+Subject: [PATCH 10/10] Add blurred cover backdrop support and refine liquid
+ glass maps
+
+---
+ src/features/shared/accent.ts     | 13 +++++++++++++
+ src/features/theme/liquidGlass.ts |  6 +++++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/features/shared/accent.ts b/src/features/shared/accent.ts
+index 9a4df9f2..ad2ca4a9 100644
+--- a/src/features/shared/accent.ts
++++ b/src/features/shared/accent.ts
+@@ -106,6 +106,18 @@ const applyCoverPalette = (palette: VibrantPalette | null, light: boolean) => {
+     root.setProperty('--cover-on-accent', primary.onAccent);
+ };
+ 
++const applyCoverArt = (src: string | null) => {
++    const root = document.documentElement;
++    if (!src) {
++        root.style.removeProperty('--cover-art-url');
++        root.removeAttribute('data-cover-backdrop');
++        return;
++    }
++    const escaped = src.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, '');
++    root.style.setProperty('--cover-art-url', `url("${escaped}")`);
++    root.setAttribute('data-cover-backdrop', '');
++};
++
+ export const useAccentSync = (): void => {
+     const enabled = useSetting('dynamicColor');
+     const page = usePageAccentStore((state) => state.src);
+@@ -131,6 +143,7 @@ export const useCoverPaletteSync = (): void => {
+     const { light } = useResolvedTheme();
+ 
+     useEffect(() => {
++        applyCoverArt(enabled ? cover : null);
+         if (!enabled || !cover) {
+             applyCoverPalette(null, light);
+             return;
+diff --git a/src/features/theme/liquidGlass.ts b/src/features/theme/liquidGlass.ts
+index c613043c..5bdbbf28 100644
+--- a/src/features/theme/liquidGlass.ts
++++ b/src/features/theme/liquidGlass.ts
+@@ -12,6 +12,7 @@
+ const SVG_NS = 'http://www.w3.org/2000/svg';
+ const STATIC_FILTER_REF = /url\((['"]?)#liquid-glass(?:-[a-z]+)?\1\)/i;
+ const MAX_MAP_DIM = 512;
++const MIN_MAP_SHORT_SIDE = 32;
+ const LUT_STEPS = 256;
+ const IOR = 1.5;
+ const DEFAULT_THICKNESS_RATIO = 0.8;
+@@ -100,7 +101,10 @@ const resolveRadius = (value: string, width: number, height: number): number =>
+ const buildMap = (geometry: GlassGeometry): { url: string; maxShift: number } => {
+     const { width, height, radii, bezel, thickness } = geometry;
+     const optics = opticsFor(bezel, thickness);
+-    const scale = Math.min(1, MAX_MAP_DIM / Math.max(width, height));
++    const scale = Math.min(
++        1,
++        Math.max(MAX_MAP_DIM / Math.max(width, height), MIN_MAP_SHORT_SIDE / Math.min(width, height))
++    );
+     const mw = Math.max(1, Math.round(width * scale));
+     const mh = Math.max(1, Math.round(height * scale));
+     const canvas = document.createElement('canvas');
+-- 
+2.42.0.windows.2
+

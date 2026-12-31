@@ -2,11 +2,11 @@
 
 Run `pwsh -File .\scripts\status.ps1` for live values (this file is static).
 
-- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `1c3a006e`, rebuilt/installed by `update-desktop.ps1`).
+- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `13605e7e`, rebuilt/installed by `update-desktop.ps1`).
 - Desktop outer repo: `main` @ `ab7a98f`, 13 custom commits over upstream base `b06fc1e`; backup `deccomo1/monochrome-desktop-custom` `main`.
-- Desktop web v2 repo: `v2` @ `1c3a006e`, 9 custom commits over base `ab2f59c5`; fork `deccomo1/monochrome` `v2`.
+- Desktop web v2 repo: `v2` @ `13605e7e`, 10 custom commits over base `ab2f59c5`; fork `deccomo1/monochrome` `v2`.
 - Mobile repo: `desktop-local-sync` @ `5f419b0`, 17 custom commits over base `c3142bc`; fork `deccomo1/mobile` `desktop-local-sync`; build mirror `deccomo1/mobile-build` `desktop-local-sync`.
-- Bundled CSS theme: `themes\Liquid Glass Apple Music.css` — no painted background; accents, glass tints and rims follow the current song cover palette (`--cover-accent-rgb`, `--cover-accent-2-rgb`, `--cover-on-accent` from `useCoverPaletteSync`), and floating glass surfaces use the exact-size SDF/Snell refraction runtime in `web/src/features/theme/liquidGlass.ts`.
+- Bundled CSS theme: `themes\Liquid Glass Apple Music.css` — blurred current-cover background (`--cover-art-url` / `data-cover-backdrop`), accents/glass tints/rims follow the cover palette (`--cover-accent-rgb`, `--cover-accent-2-rgb`, `--cover-on-accent` from `useCoverPaletteSync`), capsule player bar and stronger exact-size SDF/Snell refraction runtime in `web/src/features/theme/liquidGlass.ts`.
 - Latest IPA: `C:\Users\woori\Downloads\Monochrome-DesktopLocalSync-unsigned.ipa` - bundle `st.monochrome.ios`, version `1.0.1`, build `7` (build = CI run number on `deccomo1/mobile-build`; produced by the tested `scripts\build-ios.ps1`).
 - Latest mirror build run: `#7` success (run id `52453087177`), https://github.com/deccomo1/mobile-build/actions/runs/52453087177
 - Repo folders moved under `C:\Users\woori\OneDrive\Documents\monochrome\` (`monochromeDESKTOP`, `monochromeMOBILE`, `monochromeLOCAL`, `monochrome-custom`); toolkit defaults updated to the new root.
