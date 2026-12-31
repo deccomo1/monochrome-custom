@@ -2,16 +2,17 @@
 
 Run `pwsh -File .\scripts\status.ps1` for live values (this file is static).
 
-- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `5209fed4`, rebuilt/installed by `update-desktop.ps1`).
+- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `aa5ff8af`, rebuilt/installed by `update-desktop.ps1`).
 - Desktop outer repo: `main` @ `ab7a98f`, 13 custom commits over upstream base `b06fc1e`; backup `deccomo1/monochrome-desktop-custom` `main`.
-- Desktop web v2 repo: `v2` @ `5209fed4`, 7 custom commits over base `d5dff368`; fork `deccomo1/monochrome` `v2`.
+- Desktop web v2 repo: `v2` @ `aa5ff8af`, 8 custom commits over base `ab2f59c5`; fork `deccomo1/monochrome` `v2`.
 - Mobile repo: `desktop-local-sync` @ `5f419b0`, 17 custom commits over base `c3142bc`; fork `deccomo1/mobile` `desktop-local-sync`; build mirror `deccomo1/mobile-build` `desktop-local-sync`.
+- Bundled CSS theme: `themes\Liquid Glass Apple Music.css` (Apple Music red/pink accent, floating glass sidebar/player/header/menus/dialogs with edge refraction via the `#liquid-glass*` inline SVG filters added to web `index.html`).
 - Latest IPA: `C:\Users\woori\Downloads\Monochrome-DesktopLocalSync-unsigned.ipa` - bundle `st.monochrome.ios`, version `1.0.1`, build `7` (build = CI run number on `deccomo1/mobile-build`; produced by the tested `scripts\build-ios.ps1`).
 - Latest mirror build run: `#7` success (run id `52453087177`), https://github.com/deccomo1/mobile-build/actions/runs/52453087177
 - Repo folders moved under `C:\Users\woori\OneDrive\Documents\monochrome\` (`monochromeDESKTOP`, `monochromeMOBILE`, `monochromeLOCAL`, `monochrome-custom`); toolkit defaults updated to the new root.
 - Offline iOS scrobbling: `core/src/scrobble/mod.rs` keeps a persistent queue with original timestamps and `ScrobbleHook.swift` flushes on launch, foreground and network return; mobile core tests 293 passed.
 - iOS dynamic colors: fixed artwork accent extraction (`Design/Accent.swift`), reactive accent updates on toggle/theme changes, and accent tinting in the full player, mini player, seek bar and liked/active controls; IPA build 7 compiled successfully.
 - Shared desktop folder: `C:\Users\woori\Music` (last scan seen: 440 tracks / 42 albums); config `%APPDATA%\com.monochrome-music.monochrome\local_sync.json`.
-- Upstream tips checked on 2026-12-30: desktop-app `b06fc1e` (v2.0.88), monochrome v2 `9811fc3`, mobile main `282ee11`; desktop custom commits are rebased onto the current desktop/web tips (run `update-desktop.cmd` after future desktop updates).
+- Upstream tips checked on 2026-12-31: desktop-app `b06fc1e` (v2.0.88), monochrome v2 `ab2f59c5`, mobile main `282ee11`; desktop custom commits are rebased onto the current desktop/web tips (run `update-desktop.cmd` after future desktop updates).
 - Desktop note: desktop app was signed out of the Monochrome account at last check; playlists only sync from desktop to phone through the account, so sign in on desktop for playlist sync. LAN Local Files sharing works signed out.
 - No iPhone is connected to the PC; install the IPA over the existing app with the same Apple ID (SideStore/Sideloadly/AltStore) to keep app data.

@@ -1,0 +1,463 @@
+/* ==========================================================================
+   Liquid Glass · Apple Music
+   Monochrome Desktop theme — import via Settings → Appearance → Theme →
+   Import CSS theme.
+
+   The glass uses the app's bundled inline SVG displacement filters
+   (#liquid-glass, #liquid-glass-soft, #liquid-glass-strong) so the backdrop
+   visibly bends at the rim of each pane. The blur/saturate declaration in
+   front of each refraction declaration is the non-Chromium fallback.
+   ========================================================================== */
+
+:root {
+    color-scheme: dark;
+
+    /* THEME_GUIDE variables (also mapped to the app's custom theme spec) */
+    --background: #07070c;
+    --foreground: #f5f5f7;
+    --card: #14141c;
+    --card-foreground: #f5f5f7;
+    --border: #2a2a35;
+    --primary: #fa2d48;
+    --primary-foreground: #ffffff;
+    --secondary: #1c1c26;
+    --secondary-foreground: #f5f5f7;
+    --muted: #2a2a36;
+    --muted-foreground: #a1a1ad;
+    --highlight: #ff375f;
+    --ring: #ff375f;
+    --radius: 16px;
+    --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;
+
+    /* Internal glass palette */
+    --lg-ink: 245, 245, 247;
+    --lg-rim: 255, 255, 255;
+    --lg-accent: 250, 45, 72;
+    --lg-pink: 255, 55, 95;
+    --lg-indigo: 94, 92, 230;
+}
+
+:root[data-theme='custom'] {
+    --font-display: 'SF Pro Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+/* --------------------------------------------------------------------------
+   Ambient Apple Music backdrop
+   Colour washes and a few soft light beads sit behind the shell so the glass
+   has something to bend. The main wash follows the album/page accent.
+   -------------------------------------------------------------------------- */
+
+html,
+body {
+    background-color: #07070c !important;
+}
+
+body {
+    background:
+        radial-gradient(46% 68% at 0% 16%, rgb(var(--accent-rgb, 250 45 72) / 0.5) 0%, transparent 72%),
+        radial-gradient(38% 52% at 100% 8%, rgba(var(--lg-pink), 0.26) 0%, transparent 72%),
+        radial-gradient(52% 62% at 94% 102%, rgba(var(--lg-indigo), 0.34) 0%, transparent 72%),
+        radial-gradient(42% 52% at 42% 112%, rgba(255, 159, 10, 0.12) 0%, transparent 72%),
+        linear-gradient(155deg, #0c0c15 0%, #07070c 54%, #0a0811 100%) !important;
+    background-attachment: fixed !important;
+}
+
+body::before {
+    position: fixed;
+    inset: -18%;
+    z-index: 0;
+    background:
+        radial-gradient(22% 30% at 12% 30%, rgba(255, 255, 255, 0.14), transparent 70%),
+        radial-gradient(30% 38% at 10% 28%, rgba(var(--lg-accent), 0.4), transparent 70%),
+        radial-gradient(26% 34% at 95% 22%, rgba(var(--lg-pink), 0.28), transparent 70%),
+        radial-gradient(34% 40% at 88% 88%, rgba(var(--lg-indigo), 0.3), transparent 70%),
+        radial-gradient(26% 32% at 52% 102%, rgba(255, 159, 10, 0.15), transparent 70%);
+    content: '';
+    filter: blur(30px) saturate(130%);
+    pointer-events: none;
+}
+
+/* Light beads sit on (and just past) the sidebar and player edges, so the
+   refractive glass rims visibly bend them as they cross the boundary. */
+body::after {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background:
+        radial-gradient(circle at calc(var(--sidebar-width) - 20px) 186px, rgba(255, 255, 255, 0.12) 0 13px, rgba(255, 255, 255, 0.34) 15px 17px, transparent 19px),
+        radial-gradient(circle at calc(var(--sidebar-width) - 2px) 420px, rgba(255, 255, 255, 0.07) 0 28px, rgba(255, 255, 255, 0.26) 30px 33px, transparent 36px),
+        radial-gradient(circle at calc(var(--sidebar-width) - 26px) 648px, rgba(255, 255, 255, 0.2) 0 9px, transparent 13px),
+        radial-gradient(circle at calc(var(--sidebar-width) - 8px) 792px, rgba(255, 255, 255, 0.08) 0 19px, rgba(255, 255, 255, 0.24) 21px 24px, transparent 27px),
+        radial-gradient(circle at 91% calc(100dvh - 62px), rgba(255, 255, 255, 0.08) 0 24px, rgba(255, 255, 255, 0.24) 26px 29px, transparent 32px),
+        radial-gradient(circle at 96% calc(100dvh - 136px), rgba(255, 255, 255, 0.22) 0 8px, transparent 12px);
+    content: '';
+    opacity: 0.85;
+    pointer-events: none;
+}
+
+#root {
+    position: relative;
+    z-index: 1;
+}
+
+::selection {
+    background: rgba(var(--lg-accent), 0.5);
+    color: #fff;
+}
+
+/* --------------------------------------------------------------------------
+   Typography & scrolling
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] :is(h1, h2, h3) {
+    letter-spacing: -0.025em;
+}
+
+:root[data-theme='custom'] * {
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Sidebar — floating frosted glass rail
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] aside[aria-label] {
+    border-inline-end: 1px solid rgba(var(--lg-rim), 0.14) !important;
+    background:
+        radial-gradient(130% 26% at 0% 0%, rgba(var(--lg-rim), 0.16), transparent 62%),
+        linear-gradient(165deg, rgba(34, 34, 47, 0.56), rgba(12, 12, 19, 0.5)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.34),
+        inset -1px 0 0 rgba(var(--lg-rim), 0.05),
+        18px 0 48px -20px rgba(0, 0, 0, 0.72) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(170%);
+    backdrop-filter: blur(10px) saturate(170%);
+    -webkit-backdrop-filter: url(#liquid-glass) blur(3px) saturate(170%);
+    backdrop-filter: url(#liquid-glass) blur(3px) saturate(170%);
+}
+
+@media (min-width: 769px) {
+    :root[data-theme='custom'] aside[aria-label] {
+        height: calc(100dvh - 20px);
+        margin-block: 10px;
+        padding: 14px 10px 12px;
+        border-inline-start: 0;
+        border-radius: 0 28px 28px 0;
+    }
+}
+
+:root[data-theme='custom'] aside[aria-label] a {
+    border-radius: 14px;
+    color: rgba(var(--lg-ink), 0.7);
+    transition:
+        background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-theme='custom'] aside[aria-label] nav a:hover {
+    background: rgba(var(--lg-rim), 0.1) !important;
+    color: #fff !important;
+}
+
+:root[data-theme='custom'] aside[aria-label] nav a[aria-current='page'] {
+    border: 1px solid rgba(var(--lg-rim), 0.18);
+    background: linear-gradient(135deg, rgba(var(--lg-accent), 0.94), rgba(var(--lg-pink), 0.76)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.42),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.14),
+        0 10px 22px -10px rgba(var(--lg-accent), 0.72) !important;
+    color: #fff !important;
+}
+
+:root[data-theme='custom'] aside[aria-label] nav a:active {
+    transform: scale(0.97);
+}
+
+:root[data-theme='custom'] aside[aria-label] .powered,
+:root[data-theme='custom'] aside[aria-label] p {
+    color: rgba(var(--lg-ink), 0.45);
+}
+
+/* --------------------------------------------------------------------------
+   Header — glass toolbar when scrolled
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] main > header::before {
+    bottom: 0 !important;
+    border-bottom: 1px solid rgba(var(--lg-rim), 0.08);
+    background: linear-gradient(180deg, rgba(16, 16, 24, 0.66), rgba(11, 11, 17, 0.4)) !important;
+    box-shadow: 0 18px 40px -28px rgba(0, 0, 0, 0.8);
+    -webkit-backdrop-filter: blur(8px) saturate(180%);
+    backdrop-filter: blur(8px) saturate(180%);
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%);
+    backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%);
+    mask-image: none !important;
+}
+
+:root[data-theme='custom'] main > header input[type='search'] {
+    border: 1px solid rgba(var(--lg-rim), 0.12) !important;
+    border-radius: 999px !important;
+    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.11), rgba(var(--lg-rim), 0.055)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.18),
+        0 6px 20px -12px rgba(0, 0, 0, 0.55);
+    color: #fff;
+    -webkit-backdrop-filter: blur(16px) saturate(170%);
+    backdrop-filter: blur(16px) saturate(170%);
+    transition:
+        border-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-theme='custom'] main > header input[type='search']:focus {
+    border-color: rgba(var(--lg-pink), 0.62) !important;
+    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.15), rgba(var(--lg-rim), 0.075)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.22),
+        0 0 0 4px rgba(var(--lg-accent), 0.16);
+}
+
+:root[data-theme='custom'] main > header button {
+    border-radius: 999px !important;
+    transition:
+        background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+        transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+:root[data-theme='custom'] main > header button:hover:not(:disabled) {
+    background: rgba(var(--lg-rim), 0.13) !important;
+    color: #fff !important;
+}
+
+:root[data-theme='custom'] main > header button:active:not(:disabled) {
+    transform: scale(0.92);
+}
+
+/* Search suggestions dropdown */
+:root[data-theme='custom'] main > header form[role='search'] + div {
+    border-color: rgba(var(--lg-rim), 0.15) !important;
+    border-top: 0 !important;
+    border-radius: 0 0 24px 24px !important;
+    background:
+        radial-gradient(120% 70% at 10% -20%, rgba(var(--lg-rim), 0.12), transparent 58%),
+        rgba(18, 18, 27, 0.86) !important;
+    box-shadow:
+        inset 0 -1px 0 rgba(var(--lg-rim), 0.18),
+        0 26px 60px -18px rgba(0, 0, 0, 0.75) !important;
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+    backdrop-filter: blur(18px) saturate(180%);
+}
+
+:root[data-theme='custom'] main > header form[role='search']:has(+ div) input[type='search'] {
+    border-radius: 24px 24px 0 0 !important;
+}
+
+/* --------------------------------------------------------------------------
+   Player bar — the hero piece of liquid glass
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] main + div {
+    border: 1px solid rgba(var(--lg-rim), 0.16) !important;
+    border-radius: 30px !important;
+    background:
+        radial-gradient(120% 190% at 10% -45%, rgba(var(--lg-rim), 0.22), transparent 56%),
+        linear-gradient(180deg, rgba(36, 36, 50, 0.52), rgba(12, 12, 19, 0.46)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.46),
+        inset 0 -1px 0 rgba(var(--lg-rim), 0.07),
+        0 24px 64px -12px rgba(0, 0, 0, 0.7),
+        0 4px 18px rgba(0, 0, 0, 0.28) !important;
+    -webkit-backdrop-filter: blur(8px) saturate(180%) !important;
+    backdrop-filter: blur(8px) saturate(180%) !important;
+    -webkit-backdrop-filter: url(#liquid-glass-strong) blur(3px) saturate(180%) !important;
+    backdrop-filter: url(#liquid-glass-strong) blur(3px) saturate(180%) !important;
+}
+
+:root[data-theme='custom'] main + div::after {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(
+        112deg,
+        rgba(var(--lg-rim), 0.2) 0%,
+        rgba(var(--lg-rim), 0.03) 22%,
+        transparent 46%,
+        rgba(var(--lg-rim), 0.06) 78%,
+        rgba(var(--lg-rim), 0.14) 100%
+    );
+    content: '';
+    mix-blend-mode: soft-light;
+    pointer-events: none;
+}
+
+:root[data-theme='custom'] main + div button:hover:not(:disabled) {
+    background: rgba(var(--lg-rim), 0.12);
+    color: #fff;
+}
+
+:root[data-theme='custom'] main + div [role='slider']:hover {
+    color: #fff;
+}
+
+/* --------------------------------------------------------------------------
+   Right side panel (queue / lyrics) — glass drawer
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] aside[aria-hidden] {
+    border-inline-start: 1px solid rgba(var(--lg-rim), 0.14) !important;
+    border-radius: 28px 0 0 28px;
+    background:
+        radial-gradient(120% 34% at 100% 0%, rgba(var(--lg-rim), 0.12), transparent 62%),
+        linear-gradient(180deg, rgba(30, 30, 43, 0.62), rgba(12, 12, 19, 0.58)) !important;
+    box-shadow:
+        inset 1px 0 0 rgba(var(--lg-rim), 0.16),
+        -24px 0 70px -20px rgba(0, 0, 0, 0.72) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(180%) !important;
+    backdrop-filter: blur(10px) saturate(180%) !important;
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
+    backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
+}
+
+/* --------------------------------------------------------------------------
+   Dialogs, menus, popovers, toasts — floating glass
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] [role='dialog'] {
+    border: 1px solid rgba(var(--lg-rim), 0.16) !important;
+    border-radius: 28px !important;
+    background:
+        radial-gradient(120% 80% at 15% -10%, rgba(var(--lg-rim), 0.15), transparent 55%),
+        linear-gradient(165deg, rgba(33, 33, 46, 0.68), rgba(13, 13, 20, 0.6)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.36),
+        inset 0 -1px 0 rgba(var(--lg-rim), 0.06),
+        0 34px 90px -20px rgba(0, 0, 0, 0.82) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(180%) !important;
+    backdrop-filter: blur(10px) saturate(180%) !important;
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
+    backdrop-filter: url(#liquid-glass-soft) blur(5px) saturate(180%) !important;
+}
+
+:root[data-theme='custom'] :is([role='menu'], [class*='popup'], [data-base-ui-popup]) {
+    border: 1px solid rgba(var(--lg-rim), 0.15) !important;
+    border-radius: 20px !important;
+    background:
+        radial-gradient(120% 70% at 10% -20%, rgba(var(--lg-rim), 0.15), transparent 58%),
+        linear-gradient(170deg, rgba(32, 32, 45, 0.72), rgba(14, 14, 22, 0.68)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.32),
+        0 26px 64px -16px rgba(0, 0, 0, 0.76) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(180%) !important;
+    backdrop-filter: blur(10px) saturate(180%) !important;
+    -webkit-backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
+    backdrop-filter: url(#liquid-glass-soft) blur(4px) saturate(180%) !important;
+}
+
+:root[data-theme='custom'] [role='tooltip'] {
+    border: 1px solid rgba(var(--lg-rim), 0.16) !important;
+    border-radius: 12px !important;
+    background: rgba(24, 24, 34, 0.82) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.25),
+        0 12px 28px -10px rgba(0, 0, 0, 0.6) !important;
+    color: #fff;
+    -webkit-backdrop-filter: blur(12px) saturate(170%);
+    backdrop-filter: blur(12px) saturate(170%);
+}
+
+:root[data-theme='custom'] [role='menu'] [data-highlighted],
+:root[data-theme='custom'] [role='listbox'] [role='option']:hover,
+:root[data-theme='custom'] [role='listbox'] [role='option'][data-highlighted] {
+    background: rgba(var(--lg-rim), 0.12) !important;
+}
+
+:root[data-theme='custom'] [data-sonner-toast] {
+    border: 1px solid rgba(var(--lg-rim), 0.15) !important;
+    border-radius: 18px !important;
+    background: rgba(24, 24, 35, 0.84) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.24),
+        0 20px 50px -16px rgba(0, 0, 0, 0.7) !important;
+    color: #fff;
+    -webkit-backdrop-filter: blur(18px) saturate(170%);
+    backdrop-filter: blur(18px) saturate(170%);
+}
+
+/* --------------------------------------------------------------------------
+   Cards — Apple Music tiles with a liquid-glass sheen
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] main article {
+    padding: 10px;
+    border: 1px solid rgba(var(--lg-rim), 0.07) !important;
+    border-radius: 22px !important;
+    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.06), rgba(var(--lg-rim), 0.02)) !important;
+    box-shadow: inset 0 1px 0 rgba(var(--lg-rim), 0.09);
+    transition:
+        background-color 260ms cubic-bezier(0.23, 1, 0.32, 1),
+        border-color 260ms cubic-bezier(0.23, 1, 0.32, 1),
+        box-shadow 260ms cubic-bezier(0.23, 1, 0.32, 1),
+        transform 260ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-theme='custom'] main article:hover,
+:root[data-theme='custom'] main article:focus-within {
+    border-color: rgba(var(--lg-rim), 0.16) !important;
+    background: linear-gradient(180deg, rgba(var(--lg-rim), 0.11), rgba(var(--lg-rim), 0.045)) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.18),
+        0 22px 46px -20px rgba(0, 0, 0, 0.65);
+    transform: translateY(-2px);
+}
+
+:root[data-theme='custom'] main article img {
+    border-radius: 15px;
+}
+
+/* --------------------------------------------------------------------------
+   Inputs, buttons, toggles
+   -------------------------------------------------------------------------- */
+
+:root[data-theme='custom'] main :is(input:not([type='range']):not([type='color']):not([type='file']):not([type='checkbox']):not([type='radio']), textarea, select) {
+    border-color: rgba(var(--lg-rim), 0.11) !important;
+    background-color: rgba(var(--lg-rim), 0.06) !important;
+    color: var(--color-fg);
+}
+
+:root[data-theme='custom'] main :is(input:not([type='range']):not([type='color']):not([type='file']):not([type='checkbox']):not([type='radio']), textarea, select):focus {
+    border-color: rgba(var(--lg-pink), 0.62) !important;
+    box-shadow: 0 0 0 3px rgba(var(--lg-accent), 0.14);
+}
+
+:root[data-theme='custom'] main button[aria-pressed='true'],
+:root[data-theme='custom'] main button[aria-checked='true'] {
+    box-shadow:
+        inset 0 1px 0 rgba(var(--lg-rim), 0.3),
+        0 8px 22px -10px rgba(var(--lg-accent), 0.55);
+}
+
+:root[data-theme='custom'] :is([role='switch'], [role='checkbox'])[data-checked] {
+    background: linear-gradient(135deg, var(--color-primary), #ff5c78) !important;
+    box-shadow: inset 0 1px 0 rgba(var(--lg-rim), 0.35);
+}
+
+/* --------------------------------------------------------------------------
+   Accessibility fallbacks
+   -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-transparency: reduce) {
+    :root[data-theme='custom'] aside[aria-label],
+    :root[data-theme='custom'] aside[aria-hidden],
+    :root[data-theme='custom'] main + div,
+    :root[data-theme='custom'] [role='dialog'],
+    :root[data-theme='custom'] :is([role='menu'], [class*='popup'], [data-base-ui-popup]) {
+        background: rgba(18, 18, 26, 0.95) !important;
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+    }
+}
