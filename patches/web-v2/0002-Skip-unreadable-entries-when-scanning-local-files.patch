@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 14:21:14 +1100
-Subject: [PATCH 02/13] Skip unreadable entries when scanning local files
+Subject: [PATCH 02/14] Skip unreadable entries when scanning local files
 
 ---
  src/engine/local/library.ts   |  8 +++++-

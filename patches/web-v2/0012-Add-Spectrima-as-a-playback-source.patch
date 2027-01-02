@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Sat, 2 Jan 2027 13:18:44 +1100
-Subject: [PATCH 12/13] Add Spectrima as a playback source
+Subject: [PATCH 12/14] Add Spectrima as a playback source
 
 ---
  src/engine/api/listen-source.ts          |  7 +-

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Sat, 2 Jan 2027 13:23:21 +1100
-Subject: [PATCH 13/13] Label Spectrima streams in the quality card
+Subject: [PATCH 13/14] Label Spectrima streams in the quality card
 
 ---
  src/engine/playback/core.ts | 5 +++--

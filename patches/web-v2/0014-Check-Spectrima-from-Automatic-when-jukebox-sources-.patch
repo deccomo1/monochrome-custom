@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Sat, 2 Jan 2027 13:30:25 +1100
+Subject: [PATCH 14/14] Check Spectrima from Automatic when jukebox sources
+ fail
+
+---
+ src/engine/api/listen-source.test.ts         | 35 +++++++++++++++++++-
+ src/engine/api/listen-source.ts              | 28 ++++++++++++++--
+ src/engine/api/source-choice.test.ts         | 22 ++++++++++++
+ src/engine/api/spectrima.ts                  |  4 +--
+ src/engine/automix/controller.ts             |  3 +-
+ src/engine/playback/core.ts                  |  5 ++-
+ src/engine/playback/skip-unavailable.test.ts |  1 +
+ src/engine/playback/stream.ts                |  3 ++
+ 8 files changed, 93 insertions(+), 8 deletions(-)
+
+diff --git a/src/engine/api/listen-source.test.ts b/src/engine/api/listen-source.test.ts
+index cfa7acd7..f941fe0a 100644
+--- a/src/engine/api/listen-source.test.ts
++++ b/src/engine/api/listen-source.test.ts
+@@ -41,6 +41,7 @@ afterEach(() => {
+     vi.restoreAllMocks();
+     vi.useRealTimers();
+     localStorage.clear();
++    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+ });
+ 
+ describe('playUrl', () => {
+@@ -65,7 +66,39 @@ describe('requestPlay', () => {
+         });
+     });
+ 
+-    test('stops at a 404', async () => {
++    test('checks Spectrima automatically when the jukebox has no source', async () => {
++        const invoke = vi.fn(async () => ({
++            url: '/api/media/audio/tok',
++            rid: 'sr1',
++            quality: 'lossless',
++            source: 'Neon',
++        }));
++        (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
++        const { asked } = serve([Response.json({ error: 'NOT_AVAILABLE' }, { status: 404 })]);
++        const descriptor = await requestPlay(ID, 'LOSSLESS', { attempt: 1 });
++        expect(invoke).toHaveBeenCalledWith('spectrima_play', { id: ID, quality: 'lossless' });
++        expect(asked).toHaveLength(1);
++        expect(descriptor).toMatchObject({
++            only: null,
++            source: 'Spectrima',
++            quality: 'LOSSLESS',
++            qualityRequested: 'LOSSLESS',
++            attempt: 1,
++        });
++        const url = new URL(descriptor.url);
++        expect(`${url.origin}${url.pathname}`).toBe('https://api.jukebox.work/v2/media');
++        expect(url.searchParams.get('u')).toBe('https://api.spectrima.org/api/media/audio/tok');
++    });
++
++    test('an explicit source keeps Spectrima out of the automatic fallback', async () => {
++        const invoke = vi.fn(async () => ({ url: '/api/media/audio/tok', quality: 'lossless' }));
++        (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
++        serve([Response.json({ error: 'NOT_AVAILABLE' }, { status: 404 })]);
++        await expect(requestPlay(ID, 'LOSSLESS', { only: 'fallback' })).rejects.toMatchObject({ code: 'NO_SOURCE' });
++        expect(invoke).not.toHaveBeenCalled();
++    });
++
++    test('stops at a 404 when Spectrima cannot supply the track either', async () => {
+         const { asked } = serve([Response.json({ error: 'NOT_AVAILABLE' }, { status: 404 })]);
+         await expect(requestPlay(ID, 'LOSSLESS')).rejects.toMatchObject({ code: 'NO_SOURCE' });
+         expect(asked).toHaveLength(1);
+diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
+index 8a360732..8460b74c 100644
+--- a/src/engine/api/listen-source.ts
++++ b/src/engine/api/listen-source.ts
+@@ -93,13 +93,11 @@ const servedQuality = (reply: PlayReply, requested: Quality): Quality => {
+     return requested;
+ };
+ 
+-export const requestPlay = async (
++const requestBackendPlay = async (
+     id: string,
+     quality: Quality,
+     { attempt = 0, failed = null, only = null, signal }: ListenOptions = {}
+ ): Promise<ListenDescriptor> => {
+-    const chosen = only ?? getSetting(SETTINGS.sourceLock);
+-    if (chosen === 'spectrima') return requestSpectrimaPlay(id, quality, { attempt, ...(signal ? { signal } : {}) });
+     await ensurePlaybackSession();
+     const sourceUrl = playUrl(id, quality, failed, only);
+     let waits = 0;
+@@ -152,6 +150,30 @@ export const requestPlay = async (
+     }
+ };
+ 
++export const requestPlay = async (
++    id: string,
++    quality: Quality,
++    { attempt = 0, failed = null, only = null, signal }: ListenOptions = {}
++): Promise<ListenDescriptor> => {
++    const chosen = only ?? getSetting(SETTINGS.sourceLock);
++    if (chosen === 'spectrima') return requestSpectrimaPlay(id, quality, { attempt, ...(signal ? { signal } : {}) });
++    try {
++        return await requestBackendPlay(id, quality, { attempt, failed, only, signal });
++    } catch (error) {
++        if (chosen || signal?.aborted || isAbortError(error)) throw error;
++        try {
++            return await requestSpectrimaPlay(id, quality, {
++                attempt,
++                ...(signal ? { signal } : {}),
++                automatic: true,
++            });
++        } catch (spectrimaError) {
++            if (signal?.aborted) throw spectrimaError;
++            throw error;
++        }
++    }
++};
++
+ export const reportPlay = (
+     rid: string | null | undefined,
+     outcome: { ok: boolean; ms?: number; lossless?: boolean }
+diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
+index 960b6b8c..87b28c6b 100644
+--- a/src/engine/api/source-choice.test.ts
++++ b/src/engine/api/source-choice.test.ts
+@@ -172,6 +172,28 @@ describe('source choice', () => {
+         expect(activeSource(track.id)).toBeNull();
+     });
+ 
++    test('Automatic checks Spectrima when the jukebox has no source', async () => {
++        const invoke = vi.fn(async () => ({
++            url: '/api/media/audio/tok',
++            quality: 'lossless',
++            source: 'Neon',
++        }));
++        mockTauri(invoke);
++        const asked = serve(() => missing());
++        const listen = await prepareListen(track, 'LOSSLESS');
++        expect(asked).toHaveLength(1);
++        expect(listen).toMatchObject({ only: null, source: 'Spectrima', quality: 'LOSSLESS' });
++        expect(chosenSource(track.id)).toBeNull();
++    });
++
++    test('Automatic downloads also check Spectrima when the jukebox has no source', async () => {
++        mockTauri(async () => ({ url: '/api/media/audio/tok', quality: 'lossless', source: 'Neon' }));
++        serve(() => missing());
++        const fetched = await fetchListen(track.id, 'LOSSLESS', {});
++        expect(fetched.descriptor).toMatchObject({ only: null, source: 'Spectrima', quality: 'LOSSLESS' });
++        expect(fetched.response.ok).toBe(true);
++    });
++
+     test('falls back to Automatic once, says so, and keeps the choice', async () => {
+         const asked = serve((only) => (only ? missing() : play('auto')));
+         const told = vi.fn();
+diff --git a/src/engine/api/spectrima.ts b/src/engine/api/spectrima.ts
+index 34c776c4..1f776517 100644
+--- a/src/engine/api/spectrima.ts
++++ b/src/engine/api/spectrima.ts
+@@ -41,7 +41,7 @@ const playError = (error: unknown): NoSourceError => {
+ export const requestSpectrimaPlay = async (
+     id: string,
+     quality: Quality,
+-    { attempt = 0, signal }: { attempt?: number; signal?: AbortSignal } = {}
++    { attempt = 0, signal, automatic = false }: { attempt?: number; signal?: AbortSignal; automatic?: boolean } = {}
+ ): Promise<ListenDescriptor> => {
+     signal?.throwIfAborted();
+     const q = qualityParam(quality);
+@@ -79,7 +79,7 @@ export const requestSpectrimaPlay = async (
+         attempt,
+         rid: null,
+         source: 'Spectrima',
+-        only: 'spectrima',
++        only: automatic ? null : 'spectrima',
+         qualityRequested: quality,
+         quality: servedQuality(reply, quality),
+         playbackType: 'direct',
+diff --git a/src/engine/automix/controller.ts b/src/engine/automix/controller.ts
+index 6bfbbe23..da2200aa 100644
+--- a/src/engine/automix/controller.ts
++++ b/src/engine/automix/controller.ts
+@@ -751,7 +751,8 @@ export class AutomixController {
+         this.check(job);
+         const owned = !!info.listenId || (/^https?:/.test(source) && !isDeviceMediaUrl(source));
+         const url = owned ? await createMediaUrl(blob) : source;
+-        const probe = info.probe ?? (info.listenId ? await probeStream(source, info.sourceUrl) : null);
++        const rawProbe = info.probe ?? (info.listenId ? await probeStream(source, info.sourceUrl) : null);
++        const probe = rawProbe && info.provider === 'Spectrima' ? { ...rawProbe, source: 'Spectrima' } : rawProbe;
+         const stream: StreamInfo = { ...info, url, listenId: null, attempt: 0, probe, preloader: null };
+         const entry = { blob, url, owned, stream, transient: false };
+         this.blobs.set(job.b.id, entry);
+diff --git a/src/engine/playback/core.ts b/src/engine/playback/core.ts
+index 671703d1..d44b9b52 100644
+--- a/src/engine/playback/core.ts
++++ b/src/engine/playback/core.ts
+@@ -342,7 +342,10 @@ export class PlayerCore {
+         if (stream.probe || (!stream.listenId && !isDeviceMediaUrl(stream.url))) return;
+         void probeStream(stream.url, stream.sourceUrl).then((reply) => {
+             if (!reply || this.stream !== stream) return;
+-            const probe = stream.source === 'spectrima' ? { ...reply, source: 'Spectrima' } : reply;
++            const probe =
++                stream.provider === 'Spectrima' || stream.source === 'spectrima'
++                    ? { ...reply, source: 'Spectrima' }
++                    : reply;
+             stream.probe = probe;
+             if (this.track && stream.source) noteServed(this.track.id, stream.source, servedLabel(probe));
+             if (probe.channels) audioGraph.setChannelCount(probe.channels);
+diff --git a/src/engine/playback/skip-unavailable.test.ts b/src/engine/playback/skip-unavailable.test.ts
+index 20186856..77b6d2de 100644
+--- a/src/engine/playback/skip-unavailable.test.ts
++++ b/src/engine/playback/skip-unavailable.test.ts
+@@ -32,6 +32,7 @@ const stream = (id: string): StreamInfo => ({
+     rid: null,
+     attempt: 0,
+     quality: null,
++    provider: null,
+     crossfadable: true,
+     probe: null,
+     preloader: null,
+diff --git a/src/engine/playback/stream.ts b/src/engine/playback/stream.ts
+index a069ce5a..87b1a23b 100644
+--- a/src/engine/playback/stream.ts
++++ b/src/engine/playback/stream.ts
+@@ -18,6 +18,7 @@ export interface StreamInfo {
+     rid: string | null;
+     attempt: number;
+     quality: Quality | null;
++    provider: string | null;
+     crossfadable: boolean;
+     probe: StreamProbe | null;
+     preloader: HTMLAudioElement | null;
+@@ -31,6 +32,7 @@ const directInfo = (url: string): StreamInfo => ({
+     rid: null,
+     attempt: 0,
+     quality: null,
++    provider: null,
+     crossfadable: false,
+     probe: null,
+     preloader: null,
+@@ -114,6 +116,7 @@ export const resolveStream = async (
+         rid: descriptor.rid,
+         attempt: descriptor.attempt,
+         quality: descriptor.quality,
++        provider: descriptor.source ?? null,
+         crossfadable: true,
+         probe: null,
+         preloader: null,
+-- 
+2.42.0.windows.2
+
