@@ -1,11 +1,12 @@
-# State snapshot - 2026-12-31
+# State snapshot - 2027-01-02
 
 Run `pwsh -File .\scripts\status.ps1` for live values (this file is static).
 
-- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `13605e7e`, rebuilt/installed by `update-desktop.ps1`).
+- Desktop installed: `C:\Users\woori\AppData\Local\Monochrome Desktop\monochromedesktop.exe`, Monochrome Desktop 2.0.88 (custom exe from desktop HEAD `ab7a98f` + web v2 `3307f2f3`, rebuilt/installed by `update-desktop.ps1`).
 - Desktop outer repo: `main` @ `ab7a98f`, 13 custom commits over upstream base `b06fc1e`; backup `deccomo1/monochrome-desktop-custom` `main`.
-- Desktop web v2 repo: `v2` @ `13605e7e`, 10 custom commits over base `ab2f59c5`; fork `deccomo1/monochrome` `v2`.
+- Desktop web v2 repo: `v2` @ `3307f2f3`, 11 custom commits over base `84ba77e1`; fork `deccomo1/monochrome` `v2`.
 - Mobile repo: `desktop-local-sync` @ `5f419b0`, 17 custom commits over base `c3142bc`; fork `deccomo1/mobile` `desktop-local-sync`; build mirror `deccomo1/mobile-build` `desktop-local-sync`.
+- Playback sources: Source menu lists all four backend sources (`newapi`/Neon, `fallback`, `fallback2`, `index`/Cesium); Source 1 and Source 4 deliver lossless on supported catalog tracks. Apple Music full lossless is not available via the jukebox API (preview-only public API, DRM/licensing).
 - Bundled CSS theme: `themes\Liquid Glass Apple Music.css` — blurred current-cover background (`--cover-art-url` / `data-cover-backdrop`), cover-palette accents/tints/rims (`--cover-accent-rgb`, `--cover-accent-2-rgb`, `--cover-on-accent`), milky glassmorphic panes with neumorphic raised/inset controls, circular glass orbs, embossed card frames, glossy capsule player bar and exact-size SDF/Snell refraction runtime in `web/src/features/theme/liquidGlass.ts`.
 - Latest IPA: `C:\Users\woori\Downloads\Monochrome-DesktopLocalSync-unsigned.ipa` - bundle `st.monochrome.ios`, version `1.0.1`, build `7` (build = CI run number on `deccomo1/mobile-build`; produced by the tested `scripts\build-ios.ps1`).
 - Latest mirror build run: `#7` success (run id `52453087177`), https://github.com/deccomo1/mobile-build/actions/runs/52453087177

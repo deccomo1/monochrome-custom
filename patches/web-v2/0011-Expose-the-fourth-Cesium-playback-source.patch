@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Sat, 2 Jan 2027 13:04:49 +1100
+Subject: [PATCH 11/11] Expose the fourth Cesium playback source
+
+---
+ src/engine/api/source-choice.test.ts | 8 ++++++++
+ src/engine/api/source-choice.ts      | 2 +-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
+index b4fb8e7f..cd0b495c 100644
+--- a/src/engine/api/source-choice.test.ts
++++ b/src/engine/api/source-choice.test.ts
+@@ -113,6 +113,14 @@ describe('source choice', () => {
+         expect(asked).toHaveLength(1);
+     });
+ 
++    test('accepts the fourth (index/Cesium) source choice', async () => {
++        const asked = serve((only) => play(only ?? 'auto'));
++        setChosenSource(track.id, 'index');
++        const listen = await prepareListen(track, 'LOW');
++        expect(listen).toMatchObject({ only: 'index', url: 'https://node.test/a/index' });
++        expect(asked.map((url) => url.searchParams.get('only'))).toEqual(['index']);
++    });
++
+     test('falls back to Automatic once, says so, and keeps the choice', async () => {
+         const asked = serve((only) => (only ? missing() : play('auto')));
+         const told = vi.fn();
+diff --git a/src/engine/api/source-choice.ts b/src/engine/api/source-choice.ts
+index 2cc0c2eb..329f4c90 100644
+--- a/src/engine/api/source-choice.ts
++++ b/src/engine/api/source-choice.ts
+@@ -2,7 +2,7 @@ import { readJson, writeJson } from '@/engine/storage/local';
+ import type { Id } from '@/engine/types';
+ import { NoSourceError } from './errors';
+ 
+-export const SOURCE_KEYS = ['newapi', 'fallback', 'fallback2'] as const;
++export const SOURCE_KEYS = ['newapi', 'fallback', 'fallback2', 'index'] as const;
+ 
+ export type SourceKey = (typeof SOURCE_KEYS)[number];
+ export type SourceChoice = SourceKey | 'offline';
+-- 
+2.42.0.windows.2
+
