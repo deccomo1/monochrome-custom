@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Sat, 2 Jan 2027 13:19:40 +1100
+Subject: [PATCH 15/15] Parse Spectrima play response without reqwest json
+ feature
+
+---
+ src-tauri/src/spectrima.rs | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src-tauri/src/spectrima.rs b/src-tauri/src/spectrima.rs
+index 44017ea..d74fdc2 100644
+--- a/src-tauri/src/spectrima.rs
++++ b/src-tauri/src/spectrima.rs
+@@ -57,10 +57,12 @@ pub async fn spectrima_play(id: String, quality: String) -> Result<SpectrimaPlay
+         return Err(format!("Play failed: {}", status.as_u16()));
+     }
+ 
+-    let reply: SpectrimaReply = response
+-        .json()
++    let body = response
++        .text()
+         .await
+         .map_err(|e| format!("Play failed: {e}"))?;
++    let reply: SpectrimaReply =
++        serde_json::from_str(&body).map_err(|e| format!("Play failed: {e}"))?;
+     let url = reply.url.unwrap_or_default();
+     if url.is_empty() {
+         return Err("Play failed: 404".into());
+-- 
+2.42.0.windows.2
+

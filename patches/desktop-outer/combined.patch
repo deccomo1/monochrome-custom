@@ -739,17 +739,21 @@ index e5b592f..8173bbc 100644
  [target.'cfg(windows)'.dependencies]
  souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index fe96d3b..c9229c3 100644
+index fe96d3b..364c1a9 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
-@@ -1,5 +1,6 @@
+@@ -1,8 +1,10 @@
  mod audio;
  mod discord;
 +mod local_sync;
  mod log;
  mod media;
  mod offline;
-@@ -134,6 +135,11 @@ pub fn run() {
++mod spectrima;
+ mod updates;
+ mod window;
+ 
+@@ -134,6 +136,12 @@ pub fn run() {
              offline::offline_index_read,
              offline::offline_index_write,
              offline::offline_clear,
@@ -758,10 +762,11 @@ index fe96d3b..c9229c3 100644
 +            local_sync::local_sync_set_folder,
 +            local_sync::local_sync_rescan,
 +            local_sync::local_sync_clear,
++            spectrima::spectrima_play,
              updates::update_set_auto,
              updates::update_set_busy,
              updates::update_check,
-@@ -141,6 +147,7 @@ pub fn run() {
+@@ -141,6 +149,7 @@ pub fn run() {
          ])
          .setup(|app| {
              log::setup(app.handle());
@@ -1779,6 +1784,91 @@ index 0000000..2dbf327
 +        assert_eq!(title, "Record");
 +        assert_eq!(artist, "Various Artists");
 +    }
++}
+diff --git a/src-tauri/src/spectrima.rs b/src-tauri/src/spectrima.rs
+new file mode 100644
+index 0000000..d74fdc2
+--- /dev/null
++++ b/src-tauri/src/spectrima.rs
+@@ -0,0 +1,79 @@
++use serde::{Deserialize, Serialize};
++use std::time::Duration;
++
++const API_ROOT: &str = "https://api.spectrima.org/api";
++
++#[derive(Serialize)]
++pub struct SpectrimaPlay {
++    url: String,
++    rid: Option<String>,
++    quality: Option<String>,
++    lossless: Option<bool>,
++    source: Option<String>,
++    exp: Option<i64>,
++}
++
++#[derive(Deserialize)]
++struct SpectrimaReply {
++    url: Option<String>,
++    rid: Option<String>,
++    quality: Option<String>,
++    lossless: Option<bool>,
++    source: Option<String>,
++    exp: Option<i64>,
++}
++
++// Spectrima rejects browser/WebView origins, so the play request goes through the
++// desktop process without an Origin header. Audio is shielded by our media proxy.
++#[tauri::command]
++pub async fn spectrima_play(id: String, quality: String) -> Result<SpectrimaPlay, String> {
++    let mut url = reqwest::Url::parse(&format!("{API_ROOT}/v2/play")).map_err(|e| e.to_string())?;
++    url.path_segments_mut()
++        .map_err(|_| "invalid url".to_string())?
++        .push(&id);
++    let q = match quality.as_str() {
++        "low" => "low",
++        "high" => "high",
++        _ => "lossless",
++    };
++    url.query_pairs_mut().append_pair("q", q);
++
++    let client = reqwest::Client::builder()
++        .user_agent(concat!("MonochromeDesktop/", env!("CARGO_PKG_VERSION")))
++        .connect_timeout(Duration::from_secs(8))
++        .timeout(Duration::from_secs(8))
++        .build()
++        .map_err(|e| e.to_string())?;
++
++    let response = client
++        .get(url)
++        .header("Accept", "application/json")
++        .send()
++        .await
++        .map_err(|e| format!("Play failed: {e}"))?;
++
++    let status = response.status();
++    if !status.is_success() {
++        return Err(format!("Play failed: {}", status.as_u16()));
++    }
++
++    let body = response
++        .text()
++        .await
++        .map_err(|e| format!("Play failed: {e}"))?;
++    let reply: SpectrimaReply =
++        serde_json::from_str(&body).map_err(|e| format!("Play failed: {e}"))?;
++    let url = reply.url.unwrap_or_default();
++    if url.is_empty() {
++        return Err("Play failed: 404".into());
++    }
++
++    Ok(SpectrimaPlay {
++        url,
++        rid: reply.rid,
++        quality: reply.quality,
++        lossless: reply.lossless,
++        source: reply.source,
++        exp: reply.exp,
++    })
 +}
 diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
 index c8b041b..172bd37 100644

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 18:03:52 +1100
-Subject: [PATCH 06/13] Document download progress and parallel transfers
+Subject: [PATCH 06/15] Document download progress and parallel transfers
 
 ---
  LOCAL_SYNC.md | 2 +-

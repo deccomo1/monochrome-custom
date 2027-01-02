@@ -201,10 +201,18 @@ index cf3e9055..cfa7acd7 100644
  
  describe('fetchListen', () => {
 diff --git a/src/engine/api/listen-source.ts b/src/engine/api/listen-source.ts
-index e1a191b4..447ddd92 100644
+index e1a191b4..8a360732 100644
 --- a/src/engine/api/listen-source.ts
 +++ b/src/engine/api/listen-source.ts
-@@ -10,6 +10,7 @@ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from
+@@ -4,12 +4,14 @@ import { SETTINGS } from '../storage/settings-schema';
+ import { delay, isAbortError } from '@/lib/async';
+ import { NoSourceError } from './errors';
+ import { API_ROOT, type RequestOptions } from './http';
+-import type { SourceKey } from './source-choice';
++import { isBackendSource, type SourceKey } from './source-choice';
+ import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from './session';
++import { requestSpectrimaPlay } from './spectrima';
+ 
  const MAX_ATTEMPTS = 3;
  const RATE_LIMIT_WAITS = 6;
  const NETWORK_RETRIES = 2;
@@ -212,7 +220,16 @@ index e1a191b4..447ddd92 100644
  
  export const PLAY_ROOT = `${API_ROOT}/v2/play`;
  const REPORT_ROOT = `${API_ROOT}/v2/report`;
-@@ -63,6 +64,27 @@ const renewSession = async (url: string): Promise<void> => {
+@@ -44,7 +46,7 @@ export const playUrl = (
+     const params = new URLSearchParams({ q: qualityParam(quality) });
+     if (failed) params.set('failed', failed);
+     const only = choice ?? getSetting(SETTINGS.sourceLock);
+-    if (only) params.set('only', only);
++    if (only && isBackendSource(only)) params.set('only', only);
+     return `${PLAY_ROOT}/${encodeURIComponent(id)}?${params}`;
+ };
+ 
+@@ -63,6 +65,27 @@ const renewSession = async (url: string): Promise<void> => {
      await ensurePlaybackSession(true);
  };
  
@@ -240,7 +257,16 @@ index e1a191b4..447ddd92 100644
  const servedQuality = (reply: PlayReply, requested: Quality): Quality => {
      if (reply.lossless === true || reply.quality === 'lossless') return 'LOSSLESS';
      if (reply.quality === 'low') return 'LOW';
-@@ -83,10 +105,7 @@ export const requestPlay = async (
+@@ -75,6 +98,8 @@ export const requestPlay = async (
+     quality: Quality,
+     { attempt = 0, failed = null, only = null, signal }: ListenOptions = {}
+ ): Promise<ListenDescriptor> => {
++    const chosen = only ?? getSetting(SETTINGS.sourceLock);
++    if (chosen === 'spectrima') return requestSpectrimaPlay(id, quality, { attempt, ...(signal ? { signal } : {}) });
+     await ensurePlaybackSession();
+     const sourceUrl = playUrl(id, quality, failed, only);
+     let waits = 0;
+@@ -83,10 +108,7 @@ export const requestPlay = async (
      for (;;) {
          let response: Response;
          try {
@@ -252,7 +278,7 @@ index e1a191b4..447ddd92 100644
          } catch (error) {
              if (signal?.aborted || isAbortError(error) || network >= NETWORK_RETRIES) throw error;
              network += 1;
-@@ -160,27 +179,6 @@ interface FetchListenOptions extends RequestOptions {
+@@ -160,27 +182,6 @@ interface FetchListenOptions extends RequestOptions {
      timeoutMs?: number;
  }
  
@@ -368,12 +394,15 @@ index 4469a220..53018c86 100644
          if (response.status === 429) return 'limited';
          return null;
 diff --git a/src/engine/api/source-choice.test.ts b/src/engine/api/source-choice.test.ts
-index 498dea66..cd0b495c 100644
+index 498dea66..960b6b8c 100644
 --- a/src/engine/api/source-choice.test.ts
 +++ b/src/engine/api/source-choice.test.ts
-@@ -7,7 +7,9 @@ import type { Track } from '@/engine/types';
+@@ -5,9 +5,11 @@ import { Preloader } from '@/engine/playback/preload';
+ import type { StreamInfo } from '@/engine/playback/stream';
+ import type { Track } from '@/engine/types';
  import { prepareListen } from './listen';
- import { playUrl } from './listen-source';
+-import { playUrl } from './listen-source';
++import { fetchListen, playUrl } from './listen-source';
  import {
 +    activeChoice,
      activeSource,
@@ -381,7 +410,29 @@ index 498dea66..cd0b495c 100644
      chosenSource,
      isCurrentSource,
      noteServed,
-@@ -82,6 +84,20 @@ describe('source choice', () => {
+@@ -24,6 +26,7 @@ const serve = (reply: (only: string | null, url: URL) => Response) => {
+     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+         const url = new URL(String(input), 'https://app.test');
+         if (url.pathname === '/session') return Response.json({ session: 's', expires: 4_000_000_000 });
++        if (url.pathname === '/v2/media') return new Response(new Uint8Array(64));
+         if (url.pathname.startsWith('/a/')) return new Response(new Uint8Array(64));
+         if (!url.pathname.startsWith('/v2/play/')) return new Response(null, { status: 404 });
+         asked.push(url);
+@@ -69,8 +72,13 @@ beforeEach(() => {
+ afterEach(() => {
+     vi.restoreAllMocks();
+     vi.useRealTimers();
++    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+ });
+ 
++const mockTauri = (invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) => {
++    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
++};
++
+ describe('source choice', () => {
+     test('is remembered per song and cleared by Automatic', () => {
+         setChosenSource(track.id, 'fallback');
+@@ -82,6 +90,20 @@ describe('source choice', () => {
          expect(localStorage.getItem('song-sources')).not.toContain(track.id);
      });
  
@@ -402,7 +453,7 @@ index 498dea66..cd0b495c 100644
      test('goes into the play request together with the failed id', () => {
          const url = new URL(playUrl('1', 'LOSSLESS', 'r1', 'fallback2'));
          expect(url.searchParams.get('only')).toBe('fallback2');
-@@ -97,6 +113,14 @@ describe('source choice', () => {
+@@ -97,6 +119,59 @@ describe('source choice', () => {
          expect(asked).toHaveLength(1);
      });
  
@@ -414,26 +465,75 @@ index 498dea66..cd0b495c 100644
 +        expect(asked.map((url) => url.searchParams.get('only'))).toEqual(['index']);
 +    });
 +
++    test('keeps the Spectrima key out of jukebox play URLs', () => {
++        const url = new URL(playUrl('1', 'LOSSLESS', null, 'spectrima'));
++        expect(url.searchParams.has('only')).toBe(false);
++    });
++
++    test('plays from Spectrima through the desktop bridge and shields its media', async () => {
++        const invoke = vi.fn(async () => ({
++            url: '/api/media/audio/tok',
++            rid: 'r1',
++            quality: 'lossless',
++            source: 'Neon',
++        }));
++        mockTauri(invoke);
++        const asked = serve(() => missing());
++        setChosenSource(track.id, 'spectrima');
++        const listen = await prepareListen(track, 'LOSSLESS');
++        expect(invoke).toHaveBeenCalledWith('spectrima_play', { id: track.id, quality: 'lossless' });
++        expect(asked).toHaveLength(0);
++        expect(listen).toMatchObject({ only: 'spectrima', source: 'Spectrima', quality: 'LOSSLESS', rid: null });
++        const url = new URL(listen.url);
++        expect(`${url.origin}${url.pathname}`).toBe('https://api.jukebox.work/v2/media');
++        expect(url.searchParams.get('u')).toBe('https://api.spectrima.org/api/media/audio/tok');
++        expect(url.searchParams.get('s')).toBe('s');
++    });
++
++    test('fetches Spectrima streams through the proxied media URL', async () => {
++        mockTauri(async () => ({ url: '/api/media/audio/tok', quality: 'lossless', source: 'Neon' }));
++        serve(() => missing());
++        const fetched = await fetchListen(track.id, 'LOSSLESS', { only: 'spectrima' });
++        expect(fetched.descriptor).toMatchObject({ only: 'spectrima', quality: 'LOSSLESS' });
++        expect(fetched.response.ok).toBe(true);
++    });
++
++    test('falls back to Automatic when Spectrima is missing', async () => {
++        mockTauri(async () => {
++            throw 'Play failed: 404';
++        });
++        const asked = serve((only) => play(only ?? 'auto'));
++        setChosenSource(track.id, 'spectrima');
++        const listen = await prepareListen(track, 'LOW');
++        expect(listen).toMatchObject({ only: null, url: 'https://node.test/a/auto' });
++        expect(asked.map((url) => url.searchParams.get('only'))).toEqual([null]);
++        expect(activeSource(track.id)).toBeNull();
++    });
++
      test('falls back to Automatic once, says so, and keeps the choice', async () => {
          const asked = serve((only) => (only ? missing() : play('auto')));
          const told = vi.fn();
 diff --git a/src/engine/api/source-choice.ts b/src/engine/api/source-choice.ts
-index eae2f4f4..329f4c90 100644
+index eae2f4f4..cb34d873 100644
 --- a/src/engine/api/source-choice.ts
 +++ b/src/engine/api/source-choice.ts
-@@ -2,9 +2,10 @@ import { readJson, writeJson } from '@/engine/storage/local';
+@@ -2,9 +2,14 @@ import { readJson, writeJson } from '@/engine/storage/local';
  import type { Id } from '@/engine/types';
  import { NoSourceError } from './errors';
  
 -export const SOURCE_KEYS = ['newapi', 'fallback', 'fallback2'] as const;
-+export const SOURCE_KEYS = ['newapi', 'fallback', 'fallback2', 'index'] as const;
++export const BACKEND_SOURCE_KEYS = ['newapi', 'fallback', 'fallback2', 'index'] as const;
++export const SOURCE_KEYS = [...BACKEND_SOURCE_KEYS, 'spectrima'] as const;
  
++export type BackendSourceKey = (typeof BACKEND_SOURCE_KEYS)[number];
  export type SourceKey = (typeof SOURCE_KEYS)[number];
++export const isBackendSource = (source: SourceKey): source is BackendSourceKey =>
++    (BACKEND_SOURCE_KEYS as readonly SourceKey[]).includes(source);
 +export type SourceChoice = SourceKey | 'offline';
  export type StreamSource = SourceKey | 'auto';
  
  type SongRef = { id: Id; title: string };
-@@ -20,16 +21,17 @@ const suspended = new Map<Id, number>();
+@@ -20,16 +25,17 @@ const suspended = new Map<Id, number>();
  const served = new Map<string, string>();
  
  const isSource = (value: unknown): value is SourceKey => SOURCE_KEYS.some((key) => key === value);
@@ -455,7 +555,7 @@ index eae2f4f4..329f4c90 100644
  
  const emit = (): void => listeners.forEach((listener) => listener());
  
-@@ -43,18 +45,28 @@ export const onSourceFallback = (listener: FallbackListener): (() => void) => {
+@@ -43,18 +49,28 @@ export const onSourceFallback = (listener: FallbackListener): (() => void) => {
      return () => fallbackListeners.delete(listener);
  };
  
@@ -488,7 +588,7 @@ index eae2f4f4..329f4c90 100644
      const map = all();
      suspended.delete(id);
      map.delete(id);
-@@ -73,7 +85,7 @@ export const setChosenSource = (id: Id, source: SourceKey | null): void => {
+@@ -73,7 +89,7 @@ export const setChosenSource = (id: Id, source: SourceKey | null): void => {
  };
  
  export const suspendSource = (song: SongRef, source: SourceKey): void => {
@@ -497,7 +597,7 @@ index eae2f4f4..329f4c90 100644
      suspended.set(song.id, Date.now() + SUSPEND_MS);
      fallbackListeners.forEach((listener) => listener(song, source));
      emit();
-@@ -82,10 +94,14 @@ export const suspendSource = (song: SongRef, source: SourceKey): void => {
+@@ -82,10 +98,14 @@ export const suspendSource = (song: SongRef, source: SourceKey): void => {
  export const isRateLimit = (error: unknown): boolean =>
      error instanceof NoSourceError && error.message === 'Play failed: 429';
  
@@ -515,6 +615,99 @@ index eae2f4f4..329f4c90 100644
  
  export const noteServed = (id: Id, source: StreamSource, label: string): void => {
      const key = `${id}@${source}`;
+diff --git a/src/engine/api/spectrima.ts b/src/engine/api/spectrima.ts
+new file mode 100644
+index 00000000..34c776c4
+--- /dev/null
++++ b/src/engine/api/spectrima.ts
+@@ -0,0 +1,87 @@
++import type { ListenDescriptor, Quality } from '../types';
++import { openAudioUrl } from './direct-audio';
++import { NoSourceError } from './errors';
++
++const SPECTRIMA_ORIGIN = 'https://api.spectrima.org';
++const SPECTRIMA_API_ROOT = `${SPECTRIMA_ORIGIN}/api`;
++
++type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
++
++const tauri = (): Invoke | null =>
++    typeof window !== 'undefined'
++        ? ((window as { __TAURI_INTERNALS__?: { invoke?: Invoke } }).__TAURI_INTERNALS__?.invoke ?? null)
++        : null;
++
++interface SpectrimaReply {
++    url?: unknown;
++    quality?: unknown;
++    lossless?: unknown;
++}
++
++const qualityParam = (quality: Quality): 'low' | 'high' | 'lossless' => {
++    const q = String(quality || '').toUpperCase();
++    if (q === 'LOW') return 'low';
++    if (q === 'HIGH') return 'high';
++    return 'lossless';
++};
++
++const servedQuality = (reply: SpectrimaReply, requested: Quality): Quality => {
++    if (reply.lossless === true || reply.quality === 'lossless') return 'LOSSLESS';
++    if (reply.quality === 'low') return 'LOW';
++    if (reply.quality === 'high' || reply.lossless === false) return 'HIGH';
++    return requested;
++};
++
++const playError = (error: unknown): NoSourceError => {
++    const message = error instanceof Error ? error.message : String(error ?? '');
++    const status = /Play failed:\s*(\d+)/.exec(message)?.[1];
++    return new NoSourceError(status ? `Play failed: ${status}` : undefined);
++};
++
++export const requestSpectrimaPlay = async (
++    id: string,
++    quality: Quality,
++    { attempt = 0, signal }: { attempt?: number; signal?: AbortSignal } = {}
++): Promise<ListenDescriptor> => {
++    signal?.throwIfAborted();
++    const q = qualityParam(quality);
++    let reply: SpectrimaReply;
++    const invoke = tauri();
++    if (invoke) {
++        try {
++            reply = (await invoke('spectrima_play', { id, quality: q })) as SpectrimaReply;
++        } catch (error) {
++            signal?.throwIfAborted();
++            throw playError(error);
++        }
++    } else {
++        const url = `${SPECTRIMA_API_ROOT}/v2/play/${encodeURIComponent(id)}?q=${q}`;
++        let response: Response;
++        try {
++            response = await fetch(url, { cache: 'no-store', ...(signal ? { signal } : {}) });
++        } catch (error) {
++            if (signal?.aborted) throw error;
++            throw playError(error);
++        }
++        if (response.status === 404) throw new NoSourceError();
++        if (!response.ok) throw new NoSourceError(`Play failed: ${response.status}`);
++        reply = (await response.json()) as SpectrimaReply;
++    }
++    signal?.throwIfAborted();
++    const raw = typeof reply.url === 'string' ? reply.url : '';
++    if (!raw) throw new NoSourceError();
++    const media = new URL(raw, `${SPECTRIMA_API_ROOT}/`).href;
++    const url = await openAudioUrl(media);
++    return {
++        url,
++        sourceUrl: media,
++        listenId: id,
++        attempt,
++        rid: null,
++        source: 'Spectrima',
++        only: 'spectrima',
++        qualityRequested: quality,
++        quality: servedQuality(reply, quality),
++        playbackType: 'direct',
++    };
++};
 diff --git a/src/engine/desktop/localSync.ts b/src/engine/desktop/localSync.ts
 new file mode 100644
 index 00000000..2511fe8e
@@ -1654,6 +1847,22 @@ index bcf43f5c..16262da2 100644
      }
  }
  
+diff --git a/src/engine/playback/core.ts b/src/engine/playback/core.ts
+index 28426eb8..671703d1 100644
+--- a/src/engine/playback/core.ts
++++ b/src/engine/playback/core.ts
+@@ -340,8 +340,9 @@ export class PlayerCore {
+ 
+     refreshServedQuality(stream: StreamInfo): void {
+         if (stream.probe || (!stream.listenId && !isDeviceMediaUrl(stream.url))) return;
+-        void probeStream(stream.url, stream.sourceUrl).then((probe) => {
+-            if (!probe || this.stream !== stream) return;
++        void probeStream(stream.url, stream.sourceUrl).then((reply) => {
++            if (!reply || this.stream !== stream) return;
++            const probe = stream.source === 'spectrima' ? { ...reply, source: 'Spectrima' } : reply;
+             stream.probe = probe;
+             if (this.track && stream.source) noteServed(this.track.id, stream.source, servedLabel(probe));
+             if (probe.channels) audioGraph.setChannelCount(probe.channels);
 diff --git a/src/engine/playback/failover.test.ts b/src/engine/playback/failover.test.ts
 index 8f6e9c51..583f0623 100644
 --- a/src/engine/playback/failover.test.ts
@@ -2322,7 +2531,7 @@ index 16d59741..999ea9e1 100644
  
  const save = async (playlist: UserPlaylist, action: 'create' | 'update'): Promise<UserPlaylist> => {
 diff --git a/src/engine/storage/settings-schema.ts b/src/engine/storage/settings-schema.ts
-index 372f029a..6c4fd109 100644
+index 372f029a..dc3be942 100644
 --- a/src/engine/storage/settings-schema.ts
 +++ b/src/engine/storage/settings-schema.ts
 @@ -6,6 +6,7 @@ import { defineSetting, type SettingDef } from './settings';
@@ -2333,6 +2542,15 @@ index 372f029a..6c4fd109 100644
  
  const flag = (key: string, fallback: boolean | (() => boolean), legacyKey?: string) =>
      defineSetting({ key, codec: bool, fallback, legacyKey });
+@@ -55,7 +56,7 @@ export const DEFAULT_CUSTOM_THEME: CustomTheme = {
+     highlight: '#ffffff',
+ };
+ 
+-const SOURCE_LOCKS = ['newapi', 'fallback', 'fallback2', 'index'] as const;
++const SOURCE_LOCKS = ['newapi', 'fallback', 'fallback2', 'index', 'spectrima'] as const;
+ type SourceLock = (typeof SOURCE_LOCKS)[number] | '';
+ 
+ export const SIDEBAR_ITEMS = [
 @@ -189,6 +190,13 @@ export const PORTABLE_SETTINGS = {
          codec: json<ThemeSpec[]>(),
          fallback: [],
@@ -3975,6 +4193,18 @@ index 5a26ca86..88545c5a 100644
                      onApply={apply}
                      onChange={() => setVersion((v) => v + 1)}
                  />
+diff --git a/src/features/settings/sections/system.ts b/src/features/settings/sections/system.ts
+index 46a1cc87..34b1f5a4 100644
+--- a/src/features/settings/sections/system.ts
++++ b/src/features/settings/sections/system.ts
+@@ -115,6 +115,7 @@ export const systemTab: SettingsTab = {
+                         { value: 'fallback', label: literal('Source 2') },
+                         { value: 'fallback2', label: literal('Source 3') },
+                         { value: 'index', label: literal('Source 4') },
++                        { value: 'spectrima', label: literal('Spectrima') },
+                     ],
+                 },
+                 {
 diff --git a/src/features/shared/CollectionMenuItems.tsx b/src/features/shared/CollectionMenuItems.tsx
 index b5f7ceb9..64f6a9d3 100644
 --- a/src/features/shared/CollectionMenuItems.tsx
@@ -4047,10 +4277,10 @@ index 6458ec19..e44c52ca 100644
              {!complete && (
                  <Button size="sm" pill variant="ghost" icon={<CheckCheck />} onClick={selectAll}>
 diff --git a/src/features/shared/SourceMenu.tsx b/src/features/shared/SourceMenu.tsx
-index ff9e2c76..6ffdb144 100644
+index ff9e2c76..f444c2fa 100644
 --- a/src/features/shared/SourceMenu.tsx
 +++ b/src/features/shared/SourceMenu.tsx
-@@ -1,8 +1,10 @@
+@@ -1,19 +1,28 @@
  import { AudioLines } from 'lucide-react';
  import { useTranslation } from 'react-i18next';
 -import { SOURCE_KEYS, type SourceKey } from '@/engine/api/source-choice';
@@ -4061,8 +4291,9 @@ index ff9e2c76..6ffdb144 100644
 +import { useOfflineProbe, useOfflineStatus } from '@/stores/offline';
  import { useSources } from '@/stores/sources';
  import { MenuItem, MenuSeparator, MenuSubmenu } from '@/ui';
++import { sourceName } from './sourceName';
  
-@@ -10,10 +12,16 @@ export function SourceMenu({ track }: { track: Track }) {
+ export function SourceMenu({ track }: { track: Track }) {
      const { t } = useTranslation();
      const { chosen, served } = useSources();
      const current = chosen(track.id);
@@ -4081,8 +4312,12 @@ index ff9e2c76..6ffdb144 100644
                  {t('shared.source.automatic')}
              </MenuItem>
              <MenuSeparator />
-@@ -27,6 +35,18 @@ export function SourceMenu({ track }: { track: Track }) {
-                     {t('shared.source.numbered', { number: SOURCE_KEYS.indexOf(source) + 1 })}
+@@ -24,9 +33,21 @@ export function SourceMenu({ track }: { track: Track }) {
+                     hint={served(track.id, source)}
+                     onSelect={() => choose(source)}
+                 >
+-                    {t('shared.source.numbered', { number: SOURCE_KEYS.indexOf(source) + 1 })}
++                    {sourceName(source)}
                  </MenuItem>
              ))}
 +            {saved && (
@@ -4414,6 +4649,18 @@ index ccb346fb..cb8b8e1c 100644
      const missing = result.missingItems.map((item) => ({
          title: item.title,
          artist: item.artist,
+diff --git a/src/features/shared/sourceName.ts b/src/features/shared/sourceName.ts
+index 63a05071..19cd1449 100644
+--- a/src/features/shared/sourceName.ts
++++ b/src/features/shared/sourceName.ts
+@@ -2,4 +2,6 @@ import { SOURCE_KEYS, type SourceKey } from '@/engine/api/source-choice';
+ import { i18n } from '@/i18n';
+ 
+ export const sourceName = (source: SourceKey): string =>
+-    i18n.t('shared.source.numbered', { number: SOURCE_KEYS.indexOf(source) + 1 });
++    source === 'spectrima'
++        ? 'Spectrima'
++        : i18n.t('shared.source.numbered', { number: SOURCE_KEYS.indexOf(source) + 1 });
 diff --git a/src/features/theme/liquidGlass.ts b/src/features/theme/liquidGlass.ts
 new file mode 100644
 index 00000000..5bdbbf28

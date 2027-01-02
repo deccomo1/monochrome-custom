@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deccomo1 <woorikim0513@gmail.com>
 Date: Mon, 28 Dec 2026 17:50:51 +1100
-Subject: [PATCH 05/11] Recover streaming playback faster from stalls
+Subject: [PATCH 05/13] Recover streaming playback faster from stalls
 
 ---
  src/engine/api/listen-source.test.ts | 14 ++++-

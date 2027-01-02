@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deccomo1 <woorikim0513@gmail.com>
+Date: Sat, 2 Jan 2027 13:23:21 +1100
+Subject: [PATCH 13/13] Label Spectrima streams in the quality card
+
+---
+ src/engine/playback/core.ts | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/engine/playback/core.ts b/src/engine/playback/core.ts
+index 28426eb8..671703d1 100644
+--- a/src/engine/playback/core.ts
++++ b/src/engine/playback/core.ts
+@@ -340,8 +340,9 @@ export class PlayerCore {
+ 
+     refreshServedQuality(stream: StreamInfo): void {
+         if (stream.probe || (!stream.listenId && !isDeviceMediaUrl(stream.url))) return;
+-        void probeStream(stream.url, stream.sourceUrl).then((probe) => {
+-            if (!probe || this.stream !== stream) return;
++        void probeStream(stream.url, stream.sourceUrl).then((reply) => {
++            if (!reply || this.stream !== stream) return;
++            const probe = stream.source === 'spectrima' ? { ...reply, source: 'Spectrima' } : reply;
+             stream.probe = probe;
+             if (this.track && stream.source) noteServed(this.track.id, stream.source, servedLabel(probe));
+             if (probe.channels) audioGraph.setChannelCount(probe.channels);
+-- 
+2.42.0.windows.2
+
